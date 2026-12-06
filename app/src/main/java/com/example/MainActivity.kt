@@ -51,6 +51,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.credentials.CredentialManager
 import com.example.audio.MusicPlayContext
 import com.example.audio.MusicPlayerManager
 import com.example.audio.SoundAndHapticsManager
@@ -58,6 +59,10 @@ import com.example.audio.VoiceCoachManager
 import com.example.auth.AuthSession
 import com.example.auth.AuthState
 import com.example.auth.HttpAuthRepository
+import com.example.auth.attemptAutoSignIn
+import com.example.auth.authStateFlow
+import com.example.auth.deleteFirebaseAccountAndCredentials
+import com.example.auth.signOutFromFirebaseAndCredentials
 import com.example.chess.ChessBoardState
 import com.example.chess.ChessVariant
 import com.example.data.local.AnimationMode
@@ -70,8 +75,10 @@ import com.example.data.remote.ExternalBroadcastItem
 import com.example.data.remote.ExternalChessApis
 import com.example.data.remote.ExternalPlayerSummary
 import com.example.data.remote.ExternalTvChannel
+import com.example.data.remote.FirestoreOnlineChessRepository
 import com.example.data.remote.RemoteChessHubOnlineRepository
 import com.example.data.remote.WebSocketConnectionState
+import com.example.firebase.configureAppCheck
 import com.example.ui.components.GamebitSplashScreen
 import com.example.ui.screens.AnalyzeScreen
 import com.example.ui.screens.AuthScreen
@@ -84,13 +91,19 @@ import com.example.ui.screens.PlayScreen
 import com.example.ui.screens.SettingsAndAboutScreen
 import com.example.ui.theme.ChessHubTheme
 import com.example.viewmodel.AnalysisAndReviewViewModel
+import com.example.viewmodel.GeminiChessCoachViewModel
 import com.example.viewmodel.LocalGameViewModel
 import com.example.viewmodel.OnlineViewModel
 import com.example.viewmodel.PlayMode
 import com.example.viewmodel.PuzzleMode
 import com.example.viewmodel.TrainingViewModel
 import com.example.viewmodel.UiState
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
@@ -99,7 +112,22 @@ sealed interface AppAuthMode {
     data object Pending : AppAuthMode
     data object Unauthenticated : AppAuthMode
     data object OfflineGuest : AppAuthMode
-    data class Authenticated(val session: AuthSession) : AppAuthMode
+    data class FirebaseAuthenticated(
+        val uid: String,
+        val displayName: String,
+        val email: String?,
+    ) : AppAuthMode
+    data class RestAuthenticated(val session: AuthSession) : AppAuthMode
+}
+
+sealed interface OnlineBackendMode {
+    data object Offline : OnlineBackendMode
+    data class FirebaseCloud(
+        val uid: String,
+        val displayName: String,
+        val email: String?,
+    ) : OnlineBackendMode
+    data class CustomRest(val session: AuthSession) : OnlineBackendMode
 }
 
 class MainActivity : ComponentActivity() {
@@ -107,6 +135,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         initialSharedPayload = extractIncomingChessPayload(intent)
         setContent {
@@ -181,6 +210,21 @@ fun ChessHubRoot(
         true
     }
 
+    val credentialManager = remember(baseContext) { CredentialManager.create(baseContext) }
+    val firebaseAuth: FirebaseAuth? = remember(appContext) {
+        try {
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                FirebaseApp.initializeApp(appContext)
+            }
+            Firebase.auth
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val firebaseUser by remember(firebaseAuth) {
+        firebaseAuth?.authStateFlow() ?: flowOf(null)
+    }.collectAsStateWithLifecycle(initialValue = firebaseAuth?.currentUser)
+
     val authRepo = remember(appContext) { HttpAuthRepository(appContext) }
     val authState by authRepo.authState.collectAsStateWithLifecycle()
     val defaultServerUrl by authRepo.serverBaseUrl.collectAsStateWithLifecycle()
@@ -191,10 +235,39 @@ fun ChessHubRoot(
     var authError by remember { mutableStateOf<String?>(null) }
     val rootScope = rememberCoroutineScope()
 
-    val authMode = when (val state = authState) {
-        AuthState.Loading -> if (forceOffline) AppAuthMode.OfflineGuest else AppAuthMode.Pending
-        AuthState.Unauthenticated -> if (forceOffline) AppAuthMode.OfflineGuest else AppAuthMode.Unauthenticated
-        is AuthState.Authenticated -> if (forceOffline) AppAuthMode.OfflineGuest else AppAuthMode.Authenticated(state.session)
+    LaunchedEffect(firebaseAuth, showSplash) {
+        if (!showSplash && firebaseAuth != null && firebaseAuth.currentUser == null && !forceOffline && authState !is AuthState.Authenticated) {
+            attemptAutoSignIn(
+                context = baseContext,
+                credentialManager = credentialManager,
+                onAuthSuccess = {
+                    authError = null
+                    forceOffline = false
+                },
+                onUnauthenticated = {},
+                scope = rootScope,
+            )
+        }
+    }
+
+    val authMode: AppAuthMode = when {
+        forceOffline -> AppAuthMode.OfflineGuest
+        firebaseUser != null -> {
+            val u = firebaseUser!!
+            val resolvedName = u.displayName?.takeIf { it.isNotBlank() }
+                ?: u.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
+                ?: "Player_${u.uid.take(6)}"
+            AppAuthMode.FirebaseAuthenticated(
+                uid = u.uid,
+                displayName = resolvedName,
+                email = u.email,
+            )
+        }
+        else -> when (val state = authState) {
+            AuthState.Loading -> AppAuthMode.Pending
+            AuthState.Unauthenticated -> AppAuthMode.Unauthenticated
+            is AuthState.Authenticated -> AppAuthMode.RestAuthenticated(state.session)
+        }
     }
 
     CompositionLocalProvider(androidx.compose.ui.platform.LocalConfiguration provides localizedConfig) {
@@ -223,6 +296,13 @@ fun ChessHubRoot(
                             isSigningIn = isSigningIn,
                             defaultServerUrl = defaultServerUrl,
                             errorMessage = authError,
+                            onFirebaseGoogleSuccess = {
+                                authError = null
+                                forceOffline = false
+                            },
+                            onFirebaseGoogleError = { msg ->
+                                authError = msg
+                            },
                             onSignInClick = { serverUrl, identifier, password ->
                                 isSigningIn = true
                                 authError = null
@@ -258,32 +338,12 @@ fun ChessHubRoot(
                                     }
                                 }
                             },
-                            onGoogleSignInClick = { serverUrl, idToken, displayNameHint ->
-                                isSigningIn = true
-                                authError = null
-                                rootScope.launch {
-                                    authRepo.signInWithGoogle(
-                                        serverUrl = serverUrl,
-                                        idToken = idToken,
-                                        displayNameHint = displayNameHint,
-                                        countryIso = settings.countryIso,
-                                        fideFederation = settings.fideFederation,
-                                    ).onSuccess {
-                                        isSigningIn = false
-                                        forceOffline = false
-                                    }.onFailure { err ->
-                                        isSigningIn = false
-                                        authError = err.localizedMessage ?: "Google sign-in failed"
-                                    }
-                                }
-                            },
                             onContinueOfflineClick = { forceOffline = true },
                         )
                     }
                     AppAuthMode.OfflineGuest -> {
                         ChessHubMainShell(
-                            isOnline = false,
-                            onlineSession = null,
+                            onlineBackendMode = OnlineBackendMode.Offline,
                             settings = settings,
                             settingsRepo = settingsRepo,
                             localRepo = localRepo,
@@ -297,11 +357,43 @@ fun ChessHubRoot(
                             onSignOut = { forceOffline = false },
                         )
                     }
-                    is AppAuthMode.Authenticated -> {
-                        key(authMode.session.user.uid) {
+                    is AppAuthMode.FirebaseAuthenticated -> {
+                        key("fb_${authMode.uid}") {
                             ChessHubMainShell(
-                                isOnline = true,
-                                onlineSession = authMode.session,
+                                onlineBackendMode = OnlineBackendMode.FirebaseCloud(
+                                    uid = authMode.uid,
+                                    displayName = authMode.displayName,
+                                    email = authMode.email,
+                                ),
+                                settings = settings,
+                                settingsRepo = settingsRepo,
+                                localRepo = localRepo,
+                                soundManager = soundManager,
+                                voiceCoach = voiceCoach,
+                                musicManager = musicManager,
+                                externalApis = externalApis,
+                                incomingPayload = incomingPayload,
+                                onConsumeIncomingPayload = onConsumeIncomingPayload,
+                                onSwitchToOnlineSignIn = { forceOffline = false },
+                                onSignOut = {
+                                    signOutFromFirebaseAndCredentials(
+                                        credentialManager = credentialManager,
+                                        scope = rootScope,
+                                        onSignOutComplete = { forceOffline = false },
+                                    )
+                                },
+                                onDeleteAccount = {
+                                    deleteFirebaseAccountAndCredentials(credentialManager).onSuccess {
+                                        forceOffline = false
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    is AppAuthMode.RestAuthenticated -> {
+                        key("rest_${authMode.session.user.uid}") {
+                            ChessHubMainShell(
+                                onlineBackendMode = OnlineBackendMode.CustomRest(authMode.session),
                                 settings = settings,
                                 settingsRepo = settingsRepo,
                                 localRepo = localRepo,
@@ -334,8 +426,7 @@ fun ChessHubRoot(
 
 @Composable
 private fun ChessHubMainShell(
-    isOnline: Boolean,
-    onlineSession: AuthSession?,
+    onlineBackendMode: OnlineBackendMode,
     settings: AppSettings,
     settingsRepo: SettingsRepository,
     localRepo: LocalChessRepository,
@@ -353,37 +444,60 @@ private fun ChessHubMainShell(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val isOnline = onlineBackendMode !is OnlineBackendMode.Offline
+    val currentUserId: String? = when (onlineBackendMode) {
+        OnlineBackendMode.Offline -> null
+        is OnlineBackendMode.FirebaseCloud -> onlineBackendMode.uid
+        is OnlineBackendMode.CustomRest -> onlineBackendMode.session.user.uid
+    }
+
     val localGameVm: LocalGameViewModel = viewModel(
         factory = simpleVmFactory { LocalGameViewModel(localRepo, soundManager, voiceCoach, settingsRepo) },
     )
     val analysisVm: AnalysisAndReviewViewModel = viewModel(
-        factory = simpleVmFactory { AnalysisAndReviewViewModel(localRepo, externalApis) },
+        factory = simpleVmFactory { AnalysisAndReviewViewModel(localRepo, externalApis, context.applicationContext) },
     )
     val trainingVm: TrainingViewModel = viewModel(
         factory = simpleVmFactory { TrainingViewModel(localRepo, settingsRepo, externalApis, voiceCoach) },
     )
+    val geminiCoachVm: GeminiChessCoachViewModel = viewModel()
 
-    // Modular REST + WebSocket repository & OnlineViewModel instantiated only when signed in
-    val onlineVm: OnlineViewModel? = if (isOnline && onlineSession != null) {
-        viewModel(
-            key = "online_${onlineSession.user.uid}_${onlineSession.serverUrl}",
+    // Modular OnlineViewModel instantiated ONLY after authentication (Firebase Cloud or Custom REST)
+    val onlineVm: OnlineViewModel? = when (onlineBackendMode) {
+        OnlineBackendMode.Offline -> null
+        is OnlineBackendMode.FirebaseCloud -> viewModel(
+            key = "firestore_${onlineBackendMode.uid}",
             factory = simpleVmFactory {
-                val repo = RemoteChessHubOnlineRepository(
-                    serverUrl = onlineSession.serverUrl,
-                    accessTokenProvider = { onlineSession.accessToken },
-                    currentUserId = onlineSession.user.uid,
-                )
+                val repo = FirestoreOnlineChessRepository(context.applicationContext)
                 OnlineViewModel(
                     repo = repo,
                     externalApis = externalApis,
-                    currentUserId = onlineSession.user.uid,
-                    initialDisplayName = onlineSession.user.username.ifBlank { settings.localDisplayName },
+                    currentUserId = onlineBackendMode.uid,
+                    initialDisplayName = onlineBackendMode.displayName.ifBlank { settings.localDisplayName },
                     countryIso = settings.countryIso,
                     fideFederation = settings.fideFederation,
                 )
             },
         )
-    } else null
+        is OnlineBackendMode.CustomRest -> viewModel(
+            key = "rest_${onlineBackendMode.session.user.uid}_${onlineBackendMode.session.serverUrl}",
+            factory = simpleVmFactory {
+                val repo = RemoteChessHubOnlineRepository(
+                    serverUrl = onlineBackendMode.session.serverUrl,
+                    accessTokenProvider = { onlineBackendMode.session.accessToken },
+                    currentUserId = onlineBackendMode.session.user.uid,
+                )
+                OnlineViewModel(
+                    repo = repo,
+                    externalApis = externalApis,
+                    currentUserId = onlineBackendMode.session.user.uid,
+                    initialDisplayName = onlineBackendMode.session.user.username.ifBlank { settings.localDisplayName },
+                    countryIso = settings.countryIso,
+                    fideFederation = settings.fideFederation,
+                )
+            },
+        )
+    }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
@@ -426,6 +540,9 @@ private fun ChessHubMainShell(
 
     val localGameState by localGameVm.uiState.collectAsStateWithLifecycle()
     val analysisState by analysisVm.uiState.collectAsStateWithLifecycle()
+    val geminiCoachState by geminiCoachVm.coachState.collectAsStateWithLifecycle()
+    val geminiStructuredState by geminiCoachVm.structuredState.collectAsStateWithLifecycle()
+    val geminiMessages by geminiCoachVm.messages.collectAsStateWithLifecycle()
     val puzzleState by trainingVm.puzzleState.collectAsStateWithLifecycle()
     val puzzleCollection by trainingVm.puzzleCollection.collectAsStateWithLifecycle()
     val puzzleAttempts by trainingVm.puzzleAttempts.collectAsStateWithLifecycle()
@@ -682,7 +799,7 @@ private fun ChessHubMainShell(
                             localState = localGameState,
                             settings = settings,
                             isOnline = isOnline,
-                            currentUserId = onlineSession?.user?.uid,
+                            currentUserId = currentUserId,
                             myProfile = myProfile,
                             searchingTicketId = searchingTicketId,
                             activeOnlineGame = activeOnlineGame,
@@ -857,11 +974,41 @@ private fun ChessHubMainShell(
                             },
                             onShareText = ::shareText,
                             onStopEngine = { analysisVm.stopEngine() },
+                            onStopEngineService = { analysisVm.stopEngineServiceProcess() },
+                            onFetchCloudStockfish = { analysisVm.fetchCloudStockfishEval() },
                             onSetAutoplaySpeed = { analysisVm.setAutoplaySpeed(it) },
+                            geminiCoachState = geminiCoachState,
+                            geminiStructuredState = geminiStructuredState,
+                            geminiMessages = geminiMessages,
+                            onGeminiExplainPosition = {
+                                val fen = analysisState.currentNode.state.toFen()
+                                val moves = analysisState.rootNode.mainLine().joinToString(" ") { it.san }
+                                val evalSummary = analysisState.engineLines.firstOrNull()?.let {
+                                    "Eval ${it.formattedScore} (depth ${it.depth}): ${it.pvSan.take(5).joinToString(" ")}"
+                                }.orEmpty()
+                                geminiCoachVm.explainPositionStream(fen, moves, evalSummary)
+                            },
+                            onGeminiStructuredPlan = {
+                                val fen = analysisState.currentNode.state.toFen()
+                                val moves = analysisState.rootNode.mainLine().joinToString(" ") { it.san }
+                                val evalSummary = analysisState.engineLines.firstOrNull()?.let {
+                                    "Eval ${it.formattedScore} (depth ${it.depth}): ${it.pvSan.take(5).joinToString(" ")}"
+                                }.orEmpty()
+                                geminiCoachVm.generateStructuredPlan(fen, moves, evalSummary)
+                            },
+                            onGeminiAskQuestion = { question ->
+                                val fen = analysisState.currentNode.state.toFen()
+                                val moves = analysisState.rootNode.mainLine().joinToString(" ") { it.san }
+                                val evalSummary = analysisState.engineLines.firstOrNull()?.let {
+                                    "Eval ${it.formattedScore} (depth ${it.depth}): ${it.pvSan.take(5).joinToString(" ")}"
+                                }.orEmpty()
+                                geminiCoachVm.askFollowUpQuestion(fen, moves, evalSummary, question)
+                            },
+                            onGeminiReset = { geminiCoachVm.resetSession() },
                         )
                         else -> CommunityHubScreen(
                             isOnline = isOnline,
-                            currentUserId = onlineSession?.user?.uid,
+                            currentUserId = currentUserId,
                             isAdmin = onlineIsAdmin,
                             settings = settings,
                             myProfile = myProfile,
@@ -921,6 +1068,12 @@ private fun ChessHubMainShell(
                                 scope.launch {
                                     settingsRepo.setLocalIdentity(name, bio)
                                     snackbarHostState.showSnackbar("Saved local player profile")
+                                }
+                            },
+                            onUpdateLocalProfileDetails = { user, first, last, bio ->
+                                scope.launch {
+                                    settingsRepo.setLocalProfileDetails(user, first, last, bio)
+                                    snackbarHostState.showSnackbar("Saved player profile")
                                 }
                             },
                             onAvatarSelected = { avatarId ->

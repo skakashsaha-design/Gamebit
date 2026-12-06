@@ -1,9 +1,13 @@
 package com.example.chess
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -11,6 +15,55 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.random.Random
+
+/**
+ * Unified chess engine evaluation snapshot emitted by any [ChessEngine] implementation
+ * (pure-Kotlin engine, UCI process, or future Stockfish JNI C++ wrapper).
+ */
+data class EngineEvaluation(
+    val centipawnScore: Int = 0,
+    val mateIn: Int? = null,
+    val bestMoveUci: String? = null,
+    val bestMoveSan: String? = null,
+    val depth: Int = 0,
+    val nodes: Long = 0L,
+    val nps: Long = 0L,
+    val pvUci: List<String> = emptyList(),
+    val pvSan: List<String> = emptyList(),
+    val lines: List<EngineLine> = emptyList(),
+) {
+    val formattedScore: String
+        get() = when {
+            mateIn != null -> if (mateIn > 0) "+M$mateIn" else "-M${abs(mateIn)}"
+            else -> {
+                val pawns = centipawnScore / 100.0
+                if (pawns >= 0) String.format(java.util.Locale.US, "+%.2f", pawns)
+                else String.format(java.util.Locale.US, "%.2f", pawns)
+            }
+        }
+}
+
+/**
+ * Abstract engine contract for UCI commands (`initialize`, `position`, `go`, `stop`)
+ * so pure-Kotlin, external UCI, or Stockfish JNI implementations can be swapped cleanly.
+ */
+interface ChessEngine {
+    val engineName: String
+    val evaluationFlow: StateFlow<EngineEvaluation?>
+    val isSearching: StateFlow<Boolean>
+    val rawOutputFlow: StateFlow<List<String>>
+
+    suspend fun initialize(): Result<Unit>
+    suspend fun position(fen: String, movesUci: List<String> = emptyList())
+    suspend fun go(depth: Int = 3, moveTimeMs: Long? = null, multiPv: Int = 1): Flow<EngineEvaluation>
+    suspend fun stop()
+    suspend fun shutdown() {}
+
+    companion object {
+        operator fun invoke(lowMemoryMode: Boolean = false): KotlinChessSearchEngine =
+            KotlinChessSearchEngine(lowMemoryMode = lowMemoryMode)
+    }
+}
 
 data class EngineLine(
     val multipvRank: Int,
@@ -121,17 +174,96 @@ data class GameReviewReport(
     val advantageSummary: String = "",
 )
 
-class ChessEngine(
+class KotlinChessSearchEngine(
     private val lowMemoryMode: Boolean = false,
-) {
+) : ChessEngine {
     private val maxTableEntries: Int get() = if (lowMemoryMode) 8_000 else 32_000
     private val transpositionTable = LinkedHashMap<String, TTEntry>(1024, 0.75f, true)
 
     private data class TTEntry(val depth: Int, val score: Int, val bestMove: Move?)
 
+    override val engineName: String = "ChessHub Kotlin Search Engine 2.0"
+
+    private val _evaluationFlow = MutableStateFlow<EngineEvaluation?>(null)
+    override val evaluationFlow: StateFlow<EngineEvaluation?> = _evaluationFlow.asStateFlow()
+
+    private val _isSearching = MutableStateFlow(false)
+    override val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
+
+    private val _rawOutputFlow = MutableStateFlow<List<String>>(emptyList())
+    override val rawOutputFlow: StateFlow<List<String>> = _rawOutputFlow.asStateFlow()
+
+    private var activePositionState: ChessBoardState = ChessBoardState.standard()
+    private var activeSearchJob: Job? = null
+    @Volatile
+    private var stopRequested: Boolean = false
+
     private var nodesSearched = 0L
     private var startTimeMs = 0L
     private var timeBudgetMs = 1500L
+
+    override suspend fun initialize(): Result<Unit> = Result.success(Unit)
+
+    override suspend fun position(fen: String, movesUci: List<String>) {
+        var state = if (fen == "startpos") {
+            ChessBoardState.standard()
+        } else {
+            ChessBoardState.fromFen(fen).getOrDefault(ChessBoardState.standard())
+        }
+        for (uci in movesUci) {
+            val legal = MoveGenerator.legalMoves(state)
+            val match = legal.firstOrNull { it.uci.equals(uci, ignoreCase = true) } ?: break
+            state = MoveGenerator.applyMoveUnchecked(state, match)
+        }
+        activePositionState = state
+    }
+
+    override suspend fun go(depth: Int, moveTimeMs: Long?, multiPv: Int): Flow<EngineEvaluation> = flow {
+        stopRequested = false
+        _isSearching.value = true
+        val snapshot = activePositionState
+        val limit = (moveTimeMs ?: if (lowMemoryMode) 1000L else 1800L).coerceIn(100L, 10_000L)
+        try {
+            analyzeStream(
+                state = snapshot,
+                maxDepth = depth,
+                multiPv = multiPv,
+                timeLimitMs = limit,
+            ).collect { lines ->
+                val top = lines.firstOrNull()
+                if (top != null) {
+                    val eval = EngineEvaluation(
+                        centipawnScore = top.scoreCp,
+                        mateIn = top.mateIn,
+                        bestMoveUci = top.pvMoves.firstOrNull()?.uci,
+                        bestMoveSan = top.pvSan.firstOrNull(),
+                        depth = top.depth,
+                        nodes = top.nodes,
+                        nps = top.nps,
+                        pvUci = top.pvMoves.map { it.uci },
+                        pvSan = top.pvSan,
+                        lines = lines,
+                    )
+                    _evaluationFlow.value = eval
+                    _rawOutputFlow.value = (_rawOutputFlow.value + "info depth ${eval.depth} cp ${eval.centipawnScore} pv ${eval.pvUci.joinToString(" ")}").takeLast(80)
+                    emit(eval)
+                }
+            }
+        } finally {
+            _isSearching.value = false
+        }
+    }
+
+    override suspend fun stop() {
+        stopRequested = true
+        activeSearchJob?.cancel()
+        _isSearching.value = false
+    }
+
+    override suspend fun shutdown() {
+        stop()
+        transpositionTable.clear()
+    }
 
     // Piece-Square Tables (from White's perspective; flipped for Black)
     private val pawnPst = intArrayOf(

@@ -160,7 +160,10 @@ data class AppSettings(
     val fideFederation: String = "BAN",
     val localAvatarId: String = "king",
     val localDisplayName: String = "Gamebit Player",
+    val localFirstName: String = "",
+    val localLastName: String = "",
     val localBio: String = "",
+    val fairPlayStanding: String = "Clean Standing",
     val hiddenHomeCards: Set<String> = emptySet(),
     val homeCardOrder: List<String> = listOf(
         "active_game", "daily_puzzle", "recent_games",
@@ -239,6 +242,8 @@ class SettingsRepository(private val context: Context) {
         val FIDE_FED = stringPreferencesKey("fide_fed")
         val LOCAL_AVATAR = stringPreferencesKey("local_avatar")
         val LOCAL_NAME = stringPreferencesKey("local_name")
+        val LOCAL_FIRST_NAME = stringPreferencesKey("local_first_name")
+        val LOCAL_LAST_NAME = stringPreferencesKey("local_last_name")
         val LOCAL_BIO = stringPreferencesKey("local_bio")
         val HIDDEN_CARDS = stringPreferencesKey("hidden_cards")
         val CARD_ORDER = stringPreferencesKey("card_order")
@@ -352,7 +357,10 @@ class SettingsRepository(private val context: Context) {
             fideFederation = prefs[Keys.FIDE_FED] ?: "BAN",
             localAvatarId = prefs[Keys.LOCAL_AVATAR] ?: "king",
             localDisplayName = prefs[Keys.LOCAL_NAME] ?: "Gamebit Player",
+            localFirstName = prefs[Keys.LOCAL_FIRST_NAME] ?: "",
+            localLastName = prefs[Keys.LOCAL_LAST_NAME] ?: "",
             localBio = prefs[Keys.LOCAL_BIO] ?: "",
+            fairPlayStanding = "Clean Standing",
             hiddenHomeCards = prefs[Keys.HIDDEN_CARDS]?.split(',')?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
             homeCardOrder = prefs[Keys.CARD_ORDER]?.split(',')?.filter { it.isNotBlank() }
                 ?.takeIf { it.isNotEmpty() } ?: AppSettings().homeCardOrder,
@@ -504,6 +512,17 @@ class SettingsRepository(private val context: Context) {
     suspend fun setLocalAvatarId(id: String) = update { it[Keys.LOCAL_AVATAR] = id }
     suspend fun setLocalIdentity(name: String, bio: String) = update {
         it[Keys.LOCAL_NAME] = name.trim().take(36).ifBlank { "Gamebit Player" }
+        it[Keys.LOCAL_BIO] = bio.trim().take(240)
+    }
+    suspend fun setLocalProfileDetails(
+        username: String,
+        firstName: String,
+        lastName: String,
+        bio: String,
+    ) = update {
+        it[Keys.LOCAL_NAME] = username.trim().take(36).ifBlank { "Gamebit Player" }
+        it[Keys.LOCAL_FIRST_NAME] = firstName.trim().take(40)
+        it[Keys.LOCAL_LAST_NAME] = lastName.trim().take(40)
         it[Keys.LOCAL_BIO] = bio.trim().take(240)
     }
     suspend fun setCountryAndFide(countryIso: String, fideFed: String) = update {

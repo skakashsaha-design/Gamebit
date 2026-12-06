@@ -34,6 +34,30 @@ data class ExternalTablebaseResult(
     val bestMoveSan: String?,
 )
 
+data class CloudEvalPv(
+    val scoreCp: Int?,
+    val mateIn: Int?,
+    val movesUci: List<String>,
+) {
+    val formattedScore: String
+        get() = when {
+            mateIn != null -> if (mateIn > 0) "+M$mateIn" else "-M${kotlin.math.abs(mateIn)}"
+            scoreCp != null -> {
+                val pawns = scoreCp / 100.0
+                if (pawns >= 0) String.format(java.util.Locale.US, "+%.2f", pawns)
+                else String.format(java.util.Locale.US, "%.2f", pawns)
+            }
+            else -> "0.00"
+        }
+}
+
+data class CloudStockfishResult(
+    val fen: String,
+    val depth: Int,
+    val knodes: Long,
+    val pvs: List<CloudEvalPv>,
+)
+
 data class ExternalBroadcastItem(
     val id: String,
     val name: String,
@@ -175,6 +199,36 @@ class ExternalChessApis {
                 dtz = dtz,
                 bestMoveUci = best?.optString("uci"),
                 bestMoveSan = best?.optString("san"),
+            )
+        }
+    }
+
+    suspend fun queryCloudEval(fen: String, multiPv: Int = 3): Result<CloudStockfishResult> {
+        val encoded = java.net.URLEncoder.encode(fen, "UTF-8")
+        val clampedPv = multiPv.coerceIn(1, 5)
+        return getJson("https://lichess.org/api/cloud-eval?fen=$encoded&multiPv=$clampedPv").mapCatching { body ->
+            val obj = JSONObject(body)
+            val depth = obj.optInt("depth", 0)
+            val knodes = obj.optLong("knodes", 0L)
+            val pvsArr = obj.optJSONArray("pvs") ?: JSONArray()
+            val pvs = (0 until pvsArr.length()).map { idx ->
+                val pv = pvsArr.getJSONObject(idx)
+                val cp = if (pv.has("cp") && !pv.isNull("cp")) pv.optInt("cp") else null
+                val mate = if (pv.has("mate") && !pv.isNull("mate")) pv.optInt("mate") else null
+                val moves = pv.optString("moves", "")
+                    .split(Regex("\\s+"))
+                    .filter { it.isNotBlank() }
+                CloudEvalPv(
+                    scoreCp = cp,
+                    mateIn = mate,
+                    movesUci = moves,
+                )
+            }
+            CloudStockfishResult(
+                fen = obj.optString("fen", fen),
+                depth = depth,
+                knodes = knodes,
+                pvs = pvs,
             )
         }
     }

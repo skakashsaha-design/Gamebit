@@ -23,8 +23,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.FirstPage
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.filled.LastPage
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
@@ -96,7 +99,12 @@ import com.example.ui.components.MoveExplanationDialog
 import com.example.ui.components.MoveQualityBadge
 import com.example.ui.components.PieceMiniIcon
 import com.example.ui.theme.ChessBoardThemes
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import com.example.viewmodel.AnalysisUiState
+import com.example.viewmodel.GeminiCoachMessage
+import com.example.viewmodel.GeminiCoachUiState
+import com.example.viewmodel.GeminiStructuredUiState
 import kotlin.math.abs
 
 @Composable
@@ -141,7 +149,16 @@ fun AnalyzeScreen(
     onPlayFromPosition: (String) -> Unit,
     onShareText: (String, String) -> Unit,
     onStopEngine: () -> Unit = {},
+    onStopEngineService: () -> Unit = {},
+    onFetchCloudStockfish: () -> Unit = {},
     onSetAutoplaySpeed: (Float) -> Unit = {},
+    geminiCoachState: GeminiCoachUiState = GeminiCoachUiState.Idle,
+    geminiStructuredState: GeminiStructuredUiState = GeminiStructuredUiState.Idle,
+    geminiMessages: List<GeminiCoachMessage> = emptyList(),
+    onGeminiExplainPosition: () -> Unit = {},
+    onGeminiStructuredPlan: () -> Unit = {},
+    onGeminiAskQuestion: (String) -> Unit = {},
+    onGeminiReset: () -> Unit = {},
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val boardTheme = remember(settings.boardThemeId, settings.highContrast) {
@@ -167,6 +184,8 @@ fun AnalyzeScreen(
                 onPlayMove = onPlayMove,
                 onToggleEngine = onToggleEngine,
                 onStopEngine = onStopEngine,
+                onStopEngineService = onStopEngineService,
+                onFetchCloudStockfish = onFetchCloudStockfish,
                 onToggleFlip = onToggleFlip,
                 onJumpStart = onJumpStart,
                 onStepBack = onStepBack,
@@ -190,6 +209,13 @@ fun AnalyzeScreen(
                 onSaveStudy = onSaveStudy,
                 onShareText = onShareText,
                 onExportPgn = onExportPgn,
+                geminiCoachState = geminiCoachState,
+                geminiStructuredState = geminiStructuredState,
+                geminiMessages = geminiMessages,
+                onGeminiExplainPosition = onGeminiExplainPosition,
+                onGeminiStructuredPlan = onGeminiStructuredPlan,
+                onGeminiAskQuestion = onGeminiAskQuestion,
+                onGeminiReset = onGeminiReset,
             )
             1 -> GameReviewTab(
                 state = state,
@@ -258,6 +284,8 @@ private fun AnalysisBoardTab(
     onPlayMove: (Move) -> Unit,
     onToggleEngine: () -> Unit,
     onStopEngine: () -> Unit,
+    onStopEngineService: () -> Unit,
+    onFetchCloudStockfish: () -> Unit,
     onToggleFlip: () -> Unit,
     onJumpStart: () -> Unit,
     onStepBack: () -> Unit,
@@ -281,9 +309,17 @@ private fun AnalysisBoardTab(
     onSaveStudy: (String, String) -> Unit,
     onShareText: (String, String) -> Unit,
     onExportPgn: () -> String,
+    geminiCoachState: GeminiCoachUiState,
+    geminiStructuredState: GeminiStructuredUiState,
+    geminiMessages: List<GeminiCoachMessage>,
+    onGeminiExplainPosition: () -> Unit,
+    onGeminiStructuredPlan: () -> Unit,
+    onGeminiAskQuestion: (String) -> Unit,
+    onGeminiReset: () -> Unit,
 ) {
     var commentDraft by remember(state.currentNode.id) { mutableStateOf(state.currentNode.comment) }
     var studyTitle by remember { mutableStateOf("") }
+    var geminiQuestion by remember { mutableStateOf("") }
     var annotationMode by remember { mutableStateOf(false) }
     var showUciConsole by remember { mutableStateOf(false) }
     var uciCommandInput by remember { mutableStateOf("go depth 2") }
@@ -559,12 +595,22 @@ private fun AnalysisBoardTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                "ChessHub Kotlin UCI Engine 2.0 (${if (state.uciRunning) "Ready" else "Stopped"})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            TextButton(onClick = onRestartUciEngine) { Text("Restart UCI") }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "ChessHub Kotlin UCI Engine 2.0 (${if (state.uciRunning) "Ready" else "Stopped"})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "Service: ${state.engineServiceState.label} • ${if (state.isEngineServiceBound) "Bound (${state.engineWorkerThread})" else "Fallback Worker"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(onClick = onRestartUciEngine) { Text("Restart") }
+                                TextButton(onClick = onStopEngineService) { Text("Stop Service") }
+                            }
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             OutlinedButton(onClick = onRunUciBenchmark) { Text("Analyze Position") }
@@ -612,7 +658,7 @@ private fun AnalysisBoardTab(
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val top = state.engineLines.first()
                         Text(
-                            text = "Local Engine • Depth ${top.depth} • ${top.nodes} nodes • ${top.nps} nps",
+                            text = "Engine Service (${state.engineServiceState.label}) • Depth ${top.depth} • ${top.nodes} nodes • ${top.nps} nps",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -641,6 +687,27 @@ private fun AnalysisBoardTab(
                     }
                 }
             }
+        }
+
+        // Gemini AI Chess Coach (Firebase AI Logic)
+        item {
+            GeminiChessCoachCard(
+                coachState = geminiCoachState,
+                structuredState = geminiStructuredState,
+                messages = geminiMessages,
+                questionDraft = geminiQuestion,
+                onQuestionDraftChange = { geminiQuestion = it },
+                onExplainPosition = onGeminiExplainPosition,
+                onStructuredPlan = onGeminiStructuredPlan,
+                onAskQuestion = {
+                    val q = geminiQuestion.trim()
+                    if (q.isNotBlank()) {
+                        onGeminiAskQuestion(q)
+                        geminiQuestion = ""
+                    }
+                },
+                onReset = onGeminiReset,
+            )
         }
 
         // Variation Tree Move Strip
@@ -709,8 +776,26 @@ private fun AnalysisBoardTab(
                         }
                         OutlinedButton(onClick = { onFetchExplorer(false) }) { Text("Lichess DB") }
                         OutlinedButton(onClick = onQueryTablebase) { Text("Syzygy 7-Piece") }
+                        OutlinedButton(
+                            onClick = onFetchCloudStockfish,
+                            modifier = Modifier.testTag("fetch_cloud_stockfish_btn"),
+                        ) { Text("Stockfish Cloud") }
                     }
-                    if (state.externalExplorerLoading) CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                    if (state.externalExplorerLoading || state.cloudEvalLoading) CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                    state.cloudEval?.let { sf ->
+                        Text(
+                            "Lichess Cloud Stockfish • Depth ${sf.depth} • ${sf.knodes} knodes",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        sf.pvs.take(3).forEachIndexed { idx, pv ->
+                            Text(
+                                "${idx + 1}. [${pv.formattedScore}] ${pv.movesUci.take(6).joinToString(" ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
                     state.externalExplorer?.let { exp ->
                         Text("${exp.eco}: ${exp.openingName}", style = MaterialTheme.typography.labelLarge)
                         exp.moves.take(4).forEach { m ->
@@ -1295,6 +1380,262 @@ private fun BoardEditorTab(
                     modifier = Modifier.weight(1f),
                 ) { Text("Play Bot") }
                 OutlinedButton(onClick = { onShareText("Gamebit FEN", fen) }) { Text("Share") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GeminiChessCoachCard(
+    coachState: GeminiCoachUiState,
+    structuredState: GeminiStructuredUiState,
+    messages: List<GeminiCoachMessage>,
+    questionDraft: String,
+    onQuestionDraftChange: (String) -> Unit,
+    onExplainPosition: () -> Unit,
+    onStructuredPlan: () -> Unit,
+    onAskQuestion: () -> Unit,
+    onReset: () -> Unit,
+) {
+    val isStreaming = coachState is GeminiCoachUiState.Loading || coachState is GeminiCoachUiState.Streaming
+    val isStructuredLoading = structuredState is GeminiStructuredUiState.Loading
+
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("gemini_coach_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = stringResource(R.string.gemini_coach_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (messages.isNotEmpty() || structuredState !is GeminiStructuredUiState.Idle || coachState !is GeminiCoachUiState.Idle) {
+                    TextButton(
+                        onClick = onReset,
+                        modifier = Modifier.testTag("gemini_reset_btn"),
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.gemini_reset))
+                    }
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.gemini_coach_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Button(
+                    onClick = onExplainPosition,
+                    enabled = !isStreaming,
+                    modifier = Modifier.testTag("gemini_explain_position_btn"),
+                ) {
+                    if (isStreaming) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    } else {
+                        Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(stringResource(R.string.gemini_explain_position))
+                }
+                FilledTonalButton(
+                    onClick = onStructuredPlan,
+                    enabled = !isStructuredLoading,
+                    modifier = Modifier.testTag("gemini_structured_plan_btn"),
+                ) {
+                    if (isStructuredLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(stringResource(R.string.gemini_structured_plan))
+                }
+            }
+
+            if (coachState is GeminiCoachUiState.Error) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth().testTag("gemini_coach_error_card"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = coachState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onExplainPosition) {
+                            Text(stringResource(R.string.gemini_retry))
+                        }
+                    }
+                }
+            }
+
+            if (messages.isNotEmpty() || coachState is GeminiCoachUiState.Streaming) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    messages.takeLast(6).forEach { msg ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (msg.isUser) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (msg.isUser) "You" else "Gemini Coach",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (msg.isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                                )
+                                Text(text = msg.text, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (coachState is GeminiCoachUiState.Streaming) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Gemini Coach (streaming…)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                )
+                                Text(text = coachState.text, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+
+            when (structuredState) {
+                is GeminiStructuredUiState.Error -> {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = structuredState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onStructuredPlan) {
+                                Text(stringResource(R.string.gemini_retry))
+                            }
+                        }
+                    }
+                }
+                is GeminiStructuredUiState.Success -> {
+                    val report = structuredState.report
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth().testTag("gemini_structured_report_card"),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Assessment (${report.advantageSide}): ${report.assessment}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (report.keyThreats.isNotEmpty()) {
+                                Text(
+                                    text = "Threats: ${report.keyThreats.joinToString(" • ")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            if (report.candidatePlans.isNotEmpty()) {
+                                Text("Candidate Plans:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                report.candidatePlans.forEach { plan ->
+                                    Text("• $plan", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            if (report.tacticalMotifs.isNotEmpty()) {
+                                Text(
+                                    text = "Motifs: ${report.tacticalMotifs.joinToString(", ")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Text(
+                                text = "Coach Tip: ${report.studyTip}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+                else -> Unit
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = questionDraft,
+                    onValueChange = onQuestionDraftChange,
+                    label = { Text(stringResource(R.string.gemini_ask_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("gemini_coach_question_input"),
+                )
+                FilledTonalButton(
+                    onClick = onAskQuestion,
+                    enabled = !isStreaming && questionDraft.isNotBlank(),
+                    modifier = Modifier.testTag("gemini_coach_send_btn"),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.gemini_send), modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.gemini_send))
+                }
             }
         }
     }

@@ -40,6 +40,10 @@
                 <data android:scheme="chesshub" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".chess.ChessEngineService"
+            android:exported="false" />
     </application>
 
 </manifest>

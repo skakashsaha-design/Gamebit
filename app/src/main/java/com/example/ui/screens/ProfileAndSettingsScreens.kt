@@ -22,8 +22,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.MilitaryTech
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,10 +69,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
+import com.example.chess.ChessVariant
 import com.example.chess.CountryCatalog
 import com.example.chess.Piece
 import com.example.chess.PieceColor
 import com.example.chess.PieceType
+import com.example.chess.TimeControl
 import com.example.data.local.AnimationMode
 import com.example.data.local.AppSettings
 import com.example.data.local.LocalGameEntity
@@ -76,6 +82,7 @@ import com.example.data.local.PerformanceMode
 import com.example.data.local.RatingCategoryStats
 import com.example.data.local.VoiceMode
 import com.example.data.remote.ExternalPlayerSummary
+import com.example.data.remote.FriendshipDoc
 import com.example.data.remote.PublicProfileDoc
 import com.example.ui.components.GamebitDialog
 import com.example.ui.components.PieceMiniIcon
@@ -83,6 +90,7 @@ import com.example.ui.components.PlayerAvatarCatalog
 import com.example.ui.components.PlayerAvatarView
 import com.example.ui.theme.ChessBoardThemes
 import com.example.ui.theme.ChessPieceStyles
+import com.example.viewmodel.UiState
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -94,10 +102,15 @@ fun ProfileAndLookupTab(
     myProfile: PublicProfileDoc?,
     externalSummary: ExternalPlayerSummary?,
     savedGames: List<LocalGameEntity> = emptyList(),
+    currentUserId: String? = null,
+    friendshipsState: UiState<List<FriendshipDoc>> = UiState.Success(emptyList()),
+    onChallengeFriend: (String, String, TimeControl, ChessVariant) -> Unit = { _, _, _, _ -> },
+    onOpenSocialFriends: () -> Unit = {},
     onOpenSavedGame: (LocalGameEntity) -> Unit = {},
     onRequestSignIn: () -> Unit,
     onUpdateProfile: (String, String, String, String, Boolean) -> Unit,
     onUpdateLocalIdentity: (String, String) -> Unit,
+    onUpdateLocalProfileDetails: ((String, String, String, String) -> Unit)? = null,
     onAvatarSelected: (String) -> Unit,
     onLookupExternalPlayer: (String, String) -> Unit,
     onImportExternalPgn: (String) -> Unit,
@@ -106,6 +119,12 @@ fun ProfileAndLookupTab(
 ) {
     var username by remember(myProfile?.username, settings.localDisplayName) {
         mutableStateOf(myProfile?.username ?: settings.localDisplayName)
+    }
+    var firstName by remember(settings.localFirstName) {
+        mutableStateOf(settings.localFirstName)
+    }
+    var lastName by remember(settings.localLastName) {
+        mutableStateOf(settings.localLastName)
     }
     var bio by remember(myProfile?.bio, settings.localBio) {
         mutableStateOf(myProfile?.bio ?: settings.localBio)
@@ -125,19 +144,29 @@ fun ProfileAndLookupTab(
     var extUsername by remember { mutableStateOf("") }
 
     val selectedAvatarOpt = PlayerAvatarCatalog.forId(settings.localAvatarId)
+    val countryName = remember(countryIso) {
+        CountryCatalog.ALL_COUNTRIES.firstOrNull { it.isoCode.equals(countryIso, ignoreCase = true) }?.name ?: countryIso
+    }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(14.dp),
+        modifier = Modifier.fillMaxSize().padding(14.dp).testTag("profile_lazy_column"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Hero Player Profile Summary Card
+        // 1. PROFILE: PFP > Username > First Name > Last Name > Bio > Fair > Country
         item {
             Card(
                 modifier = Modifier.fillMaxWidth().testTag("profile_hero_card"),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Player Profile",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    // PFP
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -145,34 +174,32 @@ fun ProfileAndLookupTab(
                     ) {
                         PlayerAvatarView(
                             avatarId = selectedAvatarOpt.id,
-                            size = 64.dp,
+                            size = 68.dp,
                             pieceStyleId = settings.pieceStyleId,
                             cornerRadius = 16.dp,
                         )
+                        // Username > First Name > Last Name
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = username.ifBlank { "Gamebit Player" },
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = CountryCatalog.flagForIso(countryIso),
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                            }
                             Text(
-                                text = "FIDE: $fideFed • ${if (isOnline) "Cloud Synced" else "Local Offline Profile"}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
+                                text = "@${username.ifBlank { "gamebit_player" }}",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("profile_username_text"),
                             )
-                            if (bio.isNotBlank()) {
+                            if (firstName.isNotBlank() || lastName.isNotBlank()) {
                                 Text(
-                                    text = bio,
+                                    text = buildString {
+                                        if (firstName.isNotBlank()) append(firstName.trim())
+                                        if (firstName.isNotBlank() && lastName.isNotBlank()) append(" ")
+                                        if (lastName.isNotBlank()) append(lastName.trim())
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.testTag("profile_full_name_text"),
+                                )
+                            } else {
+                                Text(
+                                    text = "Add first & last name below",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -180,30 +207,72 @@ fun ProfileAndLookupTab(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
+                    // Bio
+                    if (bio.isNotBlank()) {
+                        Text(
+                            text = bio,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("profile_bio_text"),
+                        )
+                    } else {
+                        Text(
+                            text = "No bio yet — share your chess style or motto.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    // Fair Play & Country
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        ProfileStatTile(
-                            label = "Local Games",
-                            value = savedGames.size.toString(),
-                            modifier = Modifier.weight(1f),
-                        )
-                        ProfileStatTile(
-                            label = "Puzzle ELO",
-                            value = settings.localPuzzleRating.toString(),
-                            modifier = Modifier.weight(1f),
-                        )
-                        ProfileStatTile(
-                            label = "Best Streak",
-                            value = settings.puzzleBestStreak.toString(),
-                            modifier = Modifier.weight(1f),
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                            modifier = Modifier.testTag("profile_fair_play_badge"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(Icons.Default.Shield, contentDescription = "Fair Play", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    text = "Fair Play: ${settings.fairPlayStanding}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.testTag("profile_country_badge"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(CountryCatalog.flagForIso(countryIso), style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = "$countryName ($countryIso) • FIDE $fideFed",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
+        // Edit Profile Details (PFP > Username > First Name > Last Name > Bio > Fair Play > Country)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -211,9 +280,9 @@ fun ProfileAndLookupTab(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Edit Identity & Avatar", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Edit Profile", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "Choose Player Crest (${selectedAvatarOpt.label})",
+                        "Profile Picture (${selectedAvatarOpt.label})",
                         style = MaterialTheme.typography.labelLarge,
                     )
                     FlowRow(
@@ -253,10 +322,53 @@ fun ProfileAndLookupTab(
                         }
                     }
 
-                    Text(
-                        text = "${CountryCatalog.flagForIso(countryIso)} Country: $countryIso  •  FIDE Federation: $fideFed",
-                        style = MaterialTheme.typography.bodyMedium,
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        label = { Text("Username") },
+                        modifier = Modifier.fillMaxWidth().testTag("profile_username_input"),
+                        singleLine = true,
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = firstName,
+                            onValueChange = { firstName = it },
+                            label = { Text("First Name") },
+                            modifier = Modifier.weight(1f).testTag("profile_first_name_input"),
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = lastName,
+                            onValueChange = { lastName = it },
+                            label = { Text("Last Name") },
+                            modifier = Modifier.weight(1f).testTag("profile_last_name_input"),
+                            singleLine = true,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = bio,
+                        onValueChange = { bio = it },
+                        label = { Text("Bio / Chess Motto") },
+                        modifier = Modifier.fillMaxWidth().testTag("profile_bio_input"),
+                        maxLines = 2,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Default.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Text(
+                                "Fair Play Policy: ${settings.fairPlayStanding} • No external engine assistance during rated games.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { showCountryPicker = true }, modifier = Modifier.weight(1f)) {
@@ -266,21 +378,6 @@ fun ProfileAndLookupTab(
                             Text("FIDE: $fideFed")
                         }
                     }
-
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = { Text("Display Name") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = bio,
-                        onValueChange = { bio = it },
-                        label = { Text("Bio / Chess Motto") },
-                        modifier = Modifier.fillMaxWidth(),
-                        maxLines = 2,
-                    )
 
                     if (isOnline) {
                         Row(
@@ -294,7 +391,8 @@ fun ProfileAndLookupTab(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
-                                    onUpdateLocalIdentity(username, bio)
+                                    onUpdateLocalProfileDetails?.invoke(username, firstName, lastName, bio)
+                                        ?: onUpdateLocalIdentity(username, bio)
                                     onUpdateProfile(username, bio, countryIso, fideFed, publicVisible)
                                 },
                                 modifier = Modifier.weight(1f),
@@ -313,7 +411,10 @@ fun ProfileAndLookupTab(
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton(
-                                onClick = { onUpdateLocalIdentity(username, bio) },
+                                onClick = {
+                                    onUpdateLocalProfileDetails?.invoke(username, firstName, lastName, bio)
+                                        ?: onUpdateLocalIdentity(username, bio)
+                                },
                                 modifier = Modifier.weight(1f),
                             ) { Text("Save Local Profile") }
                             Button(onClick = onRequestSignIn, modifier = Modifier.weight(1f)) {
@@ -325,7 +426,7 @@ fun ProfileAndLookupTab(
             }
         }
 
-        // Ratings & Performance Breakdown (Realistic [200..3200] stats + Sparkline trends)
+        // 2. PLAYER STATS
         item {
             val gamesPlayed = (myProfile?.gamesPlayed ?: 0L).toInt()
             val wins = (myProfile?.wins ?: 0L).toInt()
@@ -349,7 +450,27 @@ fun ProfileAndLookupTab(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Ratings & Performance", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("Player Stats", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ProfileStatTile(
+                            label = "Games",
+                            value = (savedGames.size + gamesPlayed).toString(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        ProfileStatTile(
+                            label = "Puzzle ELO",
+                            value = settings.localPuzzleRating.toString(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        ProfileStatTile(
+                            label = "Best Streak",
+                            value = settings.puzzleBestStreak.toString(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     categories.forEach { (label, localStats, onlineRating) ->
                         RatingCategoryRow(
                             label = label,
@@ -373,7 +494,169 @@ fun ProfileAndLookupTab(
             }
         }
 
-        // Local Match History & Results Summary
+        // 3. FRIENDS
+        item {
+            val allFriendships = (friendshipsState as? UiState.Success)?.data.orEmpty()
+            val acceptedFriends = remember(allFriendships) { allFriendships.filter { it.status == "accepted" } }
+            val pendingRequests = remember(allFriendships) { allFriendships.filter { it.status == "pending" } }
+
+            Card(
+                modifier = Modifier.fillMaxWidth().testTag("profile_friends_card"),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "Friends (${acceptedFriends.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        TextButton(onClick = onOpenSocialFriends) {
+                            Text(if (pendingRequests.isNotEmpty()) "${pendingRequests.size} Pending" else "Manage")
+                        }
+                    }
+                    if (!isOnline) {
+                        Text(
+                            "Sign in to sync your chess friends list, send challenges, and track friends' live status.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (acceptedFriends.isEmpty()) {
+                        Text(
+                            "No friends added yet. Search players in Ranks & Social to connect and challenge.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        acceptedFriends.take(5).forEach { friend ->
+                            val friendUid = if (friend.requesterUid == currentUserId) friend.recipientUid else friend.requesterUid
+                            val friendName = if (friend.requesterUid == currentUserId) friend.recipientName else friend.requesterName
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(friendName.ifBlank { friendUid.take(8) }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = friend.onlineStatus.replaceFirstChar { it.uppercase() },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (friend.onlineStatus.equals("online", ignoreCase = true)) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { onChallengeFriend(friendUid, friendName, TimeControl.PRESETS[3], ChessVariant.STANDARD) },
+                                    ) { Text("Challenge") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. AWARDS
+        item {
+            val awards = remember(savedGames, myProfile, settings) {
+                computeChessHubAwards(savedGames, myProfile, settings)
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth().testTag("profile_awards_card"),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.MilitaryTech, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                        Text(
+                            "Awards & Trophies (${awards.count { it.earned }}/${awards.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        awards.forEach { award ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (award.earned) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (award.earned) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                    Text(
+                                        text = "${award.tier} • ${award.title}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = award.criteria,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. ACHIEVEMENTS
+        item {
+            val badges = remember(savedGames, myProfile, settings) {
+                computeChessHubAchievements(savedGames, myProfile, settings)
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth().testTag("profile_achievements_card"),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                        Text("Achievements (${badges.count { it.unlocked }}/${badges.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    badges.forEach { badge ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(badge.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(badge.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (badge.unlocked) {
+                                Icon(Icons.Default.Verified, contentDescription = "Unlocked", tint = MaterialTheme.colorScheme.primary)
+                            } else {
+                                Text("Locked", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. GAMES
         item {
             val localWins = savedGames.count {
                 (it.whiteName == "You" && it.result == "1-0") || (it.blackName == "You" && it.result == "0-1")
@@ -387,7 +670,10 @@ fun ProfileAndLookupTab(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Local Game History (${savedGames.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.SportsEsports, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Games (${savedGames.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
                     if (savedGames.isEmpty()) {
                         Text(
                             "No finished local games saved yet. Complete a game in Play to build your personal match history.",
@@ -400,7 +686,7 @@ fun ProfileAndLookupTab(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
-                        savedGames.take(3).forEach { game ->
+                        savedGames.take(5).forEach { game ->
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -427,42 +713,6 @@ fun ProfileAndLookupTab(
                                         Text("Analyze")
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Badges & Achievements (computed strictly from real user activity)
-        item {
-            val badges = remember(savedGames, myProfile, settings) {
-                computeChessHubAchievements(savedGames, myProfile, settings)
-            }
-            Card(
-                modifier = Modifier.fillMaxWidth().testTag("profile_achievements_card"),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                        Text("Titles, Badges & Achievements", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    }
-                    badges.forEach { badge ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(badge.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                Text(badge.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (badge.unlocked) {
-                                Icon(Icons.Default.Verified, contentDescription = "Unlocked", tint = MaterialTheme.colorScheme.primary)
-                            } else {
-                                Text("Locked", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -1038,6 +1288,52 @@ fun SettingsAndAboutScreen(
             )
         }
     }
+}
+
+data class ChessHubAward(
+    val id: String,
+    val title: String,
+    val tier: String,
+    val criteria: String,
+    val earned: Boolean,
+)
+
+fun computeChessHubAwards(
+    savedGames: List<LocalGameEntity>,
+    myProfile: PublicProfileDoc?,
+    settings: AppSettings,
+): List<ChessHubAward> {
+    val totalGames = savedGames.size + (myProfile?.gamesPlayed ?: 0L).toInt()
+    return listOf(
+        ChessHubAward(
+            id = "fair_play_medal",
+            title = "Fair Play Medal",
+            tier = "Gold",
+            criteria = settings.fairPlayStanding,
+            earned = true,
+        ),
+        ChessHubAward(
+            id = "tactician_trophy",
+            title = "Tactician Trophy",
+            tier = "Silver",
+            criteria = "Puzzle ELO 1350+ (${settings.localPuzzleRating})",
+            earned = settings.localPuzzleRating >= 1350 || settings.puzzleBestStreak >= 5,
+        ),
+        ChessHubAward(
+            id = "club_contender_cup",
+            title = "Club Contender Cup",
+            tier = "Bronze",
+            criteria = "Play 5+ games ($totalGames/5)",
+            earned = totalGames >= 5,
+        ),
+        ChessHubAward(
+            id = "lightning_crown",
+            title = "Lightning Crown",
+            tier = "Platinum",
+            criteria = "Storm score 15+ (Best ${settings.puzzleBestStorm})",
+            earned = settings.puzzleBestStorm >= 15,
+        ),
+    )
 }
 
 data class ChessHubAchievement(

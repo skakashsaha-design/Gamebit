@@ -5,22 +5,28 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 
 /**
- * Pure-Kotlin UCI (Universal Chess Interface) protocol engine wrapping ChessEngine.
- * Honestly identifies itself as ChessHub Kotlin UCI Engine (does not claim an external Stockfish binary).
+ * Pure-Kotlin UCI (Universal Chess Interface) engine implementing [ChessEngine].
+ * Abstracts `initialize`, `position`, `go`, and `stop` so a Stockfish JNI wrapper
+ * or native UCI binary transport can drop in without changing ViewModels.
  */
 class UciChessEngine(
     lowMemoryMode: Boolean = false,
-) {
+) : ChessEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var engine = ChessEngine(lowMemoryMode = lowMemoryMode)
     private var currentState: ChessBoardState = ChessBoardState.standard()
     private var searchJob: Job? = null
+
+    override val engineName: String = "ChessHub Kotlin UCI Engine 2.0"
 
     var optionThreads: Int = 1
         private set
@@ -33,15 +39,91 @@ class UciChessEngine(
 
     private val _outputLog = MutableStateFlow<List<String>>(emptyList())
     val outputLog: StateFlow<List<String>> = _outputLog.asStateFlow()
+    override val rawOutputFlow: StateFlow<List<String>> = outputLog
+
+    private val _evaluationFlow = MutableStateFlow<EngineEvaluation?>(null)
+    override val evaluationFlow: StateFlow<EngineEvaluation?> = _evaluationFlow.asStateFlow()
 
     private val _isSearching = MutableStateFlow(false)
-    val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
+    override val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
     private val _isRunning = MutableStateFlow(true)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
     private fun emitLine(line: String) {
         _outputLog.value = (_outputLog.value + line).takeLast(120)
+    }
+
+    override suspend fun initialize(): Result<Unit> {
+        val uciOut = sendCommand("uci")
+        val readyOut = sendCommand("isready")
+        return if (uciOut.any { it == "uciok" } && readyOut.any { it == "readyok" }) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException("UCI handshake failed"))
+        }
+    }
+
+    override suspend fun position(fen: String, movesUci: List<String>) {
+        val base = if (fen == "startpos") "startpos" else "fen $fen"
+        val suffix = if (movesUci.isNotEmpty()) " moves ${movesUci.joinToString(" ")}" else ""
+        sendCommand("position $base$suffix")
+    }
+
+    override suspend fun go(depth: Int, moveTimeMs: Long?, multiPv: Int): Flow<EngineEvaluation> = flow {
+        val clampedDepth = depth.coerceIn(1, 5)
+        val clampedMultiPv = multiPv.coerceIn(1, 3)
+        val timeLimit = (moveTimeMs ?: 1800L).coerceIn(150L, 6000L)
+        if (optionMultiPv != clampedMultiPv) {
+            sendCommand("setoption name MultiPV value $clampedMultiPv")
+        }
+        searchJob?.cancelAndJoin()
+        _isSearching.value = true
+        val snapshot = currentState
+        var lastBestMove = "0000"
+        try {
+            engine.analyzeStream(
+                state = snapshot,
+                maxDepth = clampedDepth,
+                multiPv = clampedMultiPv,
+                timeLimitMs = timeLimit,
+            ).collect { lines ->
+                lines.forEach { line ->
+                    val scoreStr = if (line.mateIn != null) "mate ${line.mateIn}" else "cp ${line.scoreCp}"
+                    val pvUci = line.pvMoves.joinToString(" ") { it.uci }
+                    emitLine("info depth ${line.depth} multipv ${line.multipvRank} score $scoreStr nodes ${line.nodes} nps ${line.nps} pv $pvUci")
+                }
+                val top = lines.firstOrNull()
+                if (top != null) {
+                    top.pvMoves.firstOrNull()?.uci?.let { lastBestMove = it }
+                    val eval = EngineEvaluation(
+                        centipawnScore = top.scoreCp,
+                        mateIn = top.mateIn,
+                        bestMoveUci = top.pvMoves.firstOrNull()?.uci,
+                        bestMoveSan = top.pvSan.firstOrNull(),
+                        depth = top.depth,
+                        nodes = top.nodes,
+                        nps = top.nps,
+                        pvUci = top.pvMoves.map { it.uci },
+                        pvSan = top.pvSan,
+                        lines = lines,
+                    )
+                    _evaluationFlow.value = eval
+                    emit(eval)
+                }
+            }
+        } finally {
+            _isSearching.value = false
+            emitLine("bestmove $lastBestMove")
+        }
+    }.flowOn(Dispatchers.Default)
+
+    override suspend fun stop() {
+        sendCommand("stop")
+    }
+
+    override suspend fun shutdown() {
+        sendCommand("quit")
     }
 
     suspend fun sendCommand(rawCommand: String): List<String> {
@@ -122,7 +204,21 @@ class UciChessEngine(
                                 val pvUci = line.pvMoves.joinToString(" ") { it.uci }
                                 out("info depth ${line.depth} multipv ${line.multipvRank} score $scoreStr nodes ${line.nodes} nps ${line.nps} pv $pvUci")
                             }
-                            lines.firstOrNull()?.pvMoves?.firstOrNull()?.uci?.let { lastBestMove = it }
+                            lines.firstOrNull()?.let { top ->
+                                top.pvMoves.firstOrNull()?.uci?.let { lastBestMove = it }
+                                _evaluationFlow.value = EngineEvaluation(
+                                    centipawnScore = top.scoreCp,
+                                    mateIn = top.mateIn,
+                                    bestMoveUci = top.pvMoves.firstOrNull()?.uci,
+                                    bestMoveSan = top.pvSan.firstOrNull(),
+                                    depth = top.depth,
+                                    nodes = top.nodes,
+                                    nps = top.nps,
+                                    pvUci = top.pvMoves.map { it.uci },
+                                    pvSan = top.pvSan,
+                                    lines = lines,
+                                )
+                            }
                         }
                     } finally {
                         _isSearching.value = false

@@ -1,0 +1,539 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny-all fallback
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid is string && request.auth.uid.size() > 0;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[A-Za-z0-9_.-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function affected() {
+      return incoming().diff(existing()).affectedKeys();
+    }
+
+    function isRecentTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isNonEmptyStr(v, minLen, maxLen) {
+      return v is string && v.size() >= minLen && v.size() <= maxLen;
+    }
+
+    function isBoundedStr(v, maxLen) {
+      return v is string && v.size() <= maxLen;
+    }
+
+    // ---------------- PRIVATE USERS & RATING HISTORY ----------------
+    function isValidPrivateUserCreate(userId) {
+      return incoming().keys().hasAll(['userId', 'displayName', 'countryIso', 'fideFederation', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'email', 'displayName', 'countryIso', 'fideFederation', 'createdAt', 'updatedAt'])
+        && incoming().userId == userId
+        && (!('email' in incoming()) || incoming().email == null || isBoundedStr(incoming().email, 120))
+        && isNonEmptyStr(incoming().displayName, 2, 36)
+        && isNonEmptyStr(incoming().countryIso, 2, 8)
+        && isNonEmptyStr(incoming().fideFederation, 2, 8)
+        && isRecentTimestamp(incoming().createdAt)
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    function isValidPrivateUserUpdate() {
+      return affected().hasOnly(['displayName', 'countryIso', 'fideFederation', 'updatedAt'])
+        && isNonEmptyStr(incoming().displayName, 2, 36)
+        && isNonEmptyStr(incoming().countryIso, 2, 8)
+        && isNonEmptyStr(incoming().fideFederation, 2, 8)
+        && incoming().userId == existing().userId
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidPrivateUserCreate(userId);
+      allow update: if isOwner(userId) && isValidId(userId) && isValidPrivateUserUpdate();
+      allow delete: if false;
+
+      match /rating_history/{entryId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(entryId)
+          && incoming().keys().hasOnly(['timeCategory', 'rating', 'delta', 'gameId', 'createdAt'])
+          && incoming().timeCategory in ['bullet', 'blitz', 'rapid', 'classical']
+          && incoming().rating is int && incoming().rating >= 100 && incoming().rating <= 3500
+          && incoming().delta is int && incoming().delta >= -500 && incoming().delta <= 500
+          && isValidId(incoming().gameId)
+          && isRecentTimestamp(incoming().createdAt);
+        allow update, delete: if false;
+      }
+    }
+
+    // ---------------- ADMINS (server-provisioned read-only markers) ----------------
+    match /admins/{userId} {
+      allow get: if isOwner(userId);
+      allow list, write: if false;
+    }
+
+    // ---------------- PUBLIC PROFILES (zero PII) ----------------
+    function isValidPublicProfileCreate(userId) {
+      return incoming().keys().hasAll([
+          'userId', 'username', 'bio', 'countryIso', 'fideFederation',
+          'bulletRating', 'blitzRating', 'rapidRating', 'classicalRating', 'puzzleRating',
+          'gamesPlayed', 'wins', 'draws', 'losses', 'studyCount', 'achievementsCount',
+          'onlineStatus', 'publicVisible', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'userId', 'username', 'bio', 'countryIso', 'fideFederation',
+          'bulletRating', 'blitzRating', 'rapidRating', 'classicalRating', 'puzzleRating',
+          'gamesPlayed', 'wins', 'draws', 'losses', 'studyCount', 'achievementsCount',
+          'onlineStatus', 'publicVisible', 'createdAt', 'updatedAt'
+        ])
+        && incoming().userId == userId
+        && isNonEmptyStr(incoming().username, 2, 36)
+        && isBoundedStr(incoming().bio, 240)
+        && isNonEmptyStr(incoming().countryIso, 2, 8)
+        && isNonEmptyStr(incoming().fideFederation, 2, 8)
+        && incoming().bulletRating == 1500
+        && incoming().blitzRating == 1500
+        && incoming().rapidRating == 1500
+        && incoming().classicalRating == 1500
+        && incoming().puzzleRating == 1200
+        && incoming().gamesPlayed == 0
+        && incoming().wins == 0
+        && incoming().draws == 0
+        && incoming().losses == 0
+        && incoming().studyCount == 0
+        && incoming().achievementsCount == 0
+        && incoming().onlineStatus in ['online', 'in_game', 'offline']
+        && incoming().publicVisible is bool
+        && isRecentTimestamp(incoming().createdAt)
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    function isValidPublicProfileIdentityUpdate() {
+      return affected().hasOnly(['username', 'bio', 'countryIso', 'fideFederation', 'publicVisible', 'updatedAt'])
+        && isNonEmptyStr(incoming().username, 2, 36)
+        && isBoundedStr(incoming().bio, 240)
+        && isNonEmptyStr(incoming().countryIso, 2, 8)
+        && isNonEmptyStr(incoming().fideFederation, 2, 8)
+        && incoming().publicVisible is bool
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    function isValidPublicProfilePresenceUpdate() {
+      return affected().hasOnly(['onlineStatus', 'updatedAt'])
+        && incoming().onlineStatus in ['online', 'in_game', 'offline']
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    function isValidPublicProfileRatingUpdate() {
+      return affected().hasAny(['bulletRating', 'blitzRating', 'rapidRating', 'classicalRating'])
+        && affected().hasOnly(['bulletRating', 'blitzRating', 'rapidRating', 'classicalRating', 'gamesPlayed', 'wins', 'draws', 'losses', 'updatedAt'])
+        && incoming().bulletRating is int && incoming().bulletRating >= 100 && incoming().bulletRating <= 3500
+        && incoming().blitzRating is int && incoming().blitzRating >= 100 && incoming().blitzRating <= 3500
+        && incoming().rapidRating is int && incoming().rapidRating >= 100 && incoming().rapidRating <= 3500
+        && incoming().classicalRating is int && incoming().classicalRating >= 100 && incoming().classicalRating <= 3500
+        && incoming().gamesPlayed == existing().gamesPlayed + 1
+        && incoming().wins >= existing().wins && incoming().draws >= existing().draws && incoming().losses >= existing().losses
+        && (incoming().wins + incoming().draws + incoming().losses) == (existing().wins + existing().draws + existing().losses + 1)
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    match /public_profiles/{userId} {
+      allow get: if isSignedIn() && (existing().publicVisible == true || isOwner(userId));
+      allow list: if isSignedIn() && (resource.data.publicVisible == true || resource.data.userId == request.auth.uid);
+      allow create: if isOwner(userId) && isValidId(userId) && isValidPublicProfileCreate(userId);
+      allow update: if isOwner(userId) && isValidId(userId)
+        && (isValidPublicProfileIdentityUpdate() || isValidPublicProfilePresenceUpdate() || isValidPublicProfileRatingUpdate());
+      allow delete: if false;
+    }
+
+    // ---------------- MATCHMAKING TICKETS ----------------
+    function isValidMatchTicketCreate() {
+      return incoming().keys().hasOnly([
+          'userId', 'username', 'rating', 'variant', 'timeControl', 'ratedGame',
+          'minRating', 'maxRating', 'status', 'matchedGameId', 'createdAt', 'updatedAt'
+        ])
+        && incoming().userId == request.auth.uid
+        && isNonEmptyStr(incoming().username, 2, 36)
+        && incoming().rating is int && incoming().rating >= 100 && incoming().rating <= 3500
+        && isNonEmptyStr(incoming().variant, 2, 32)
+        && isNonEmptyStr(incoming().timeControl, 2, 24)
+        && incoming().ratedGame is bool
+        && incoming().minRating is int && incoming().maxRating is int && incoming().minRating <= incoming().maxRating
+        && incoming().status == 'waiting'
+        && incoming().matchedGameId == ''
+        && isRecentTimestamp(incoming().createdAt)
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    match /match_tickets/{ticketId} {
+      allow get: if isSignedIn() && (existing().status == 'waiting' || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && (resource.data.status == 'waiting' || resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(ticketId) && isValidMatchTicketCreate();
+      allow update: if isSignedIn() && isValidId(ticketId) && existing().status == 'waiting'
+        && (
+          (existing().userId == request.auth.uid
+            && affected().hasOnly(['status', 'updatedAt'])
+            && incoming().status == 'cancelled'
+            && isRecentTimestamp(incoming().updatedAt))
+          ||
+          (existing().userId != request.auth.uid
+            && affected().hasOnly(['status', 'matchedGameId', 'updatedAt'])
+            && incoming().status == 'matched'
+            && isValidId(incoming().matchedGameId)
+            && existsAfter(/databases/$(database)/documents/games/$(incoming().matchedGameId))
+            && request.auth.uid in getAfter(/databases/$(database)/documents/games/$(incoming().matchedGameId)).data.participantUids
+            && existing().userId in getAfter(/databases/$(database)/documents/games/$(incoming().matchedGameId)).data.participantUids
+            && isRecentTimestamp(incoming().updatedAt))
+        );
+      allow delete: if false;
+    }
+
+    // ---------------- ONLINE GAMES & CHAT ----------------
+    function isValidGameCreate() {
+      return incoming().keys().hasOnly([
+          'whiteUid', 'blackUid', 'whiteName', 'blackName', 'participantUids',
+          'variant', 'timeControl', 'initialTimeMs', 'incrementMs', 'delayMs', 'ratedGame',
+          'status', 'fen', 'pgn', 'lastMoveUci', 'moveCount', 'turn',
+          'whiteTimeMs', 'blackTimeMs', 'whiteConnected', 'blackConnected',
+          'drawOfferBy', 'takebackOfferBy', 'result', 'resultReason', 'winnerUid',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().participantUids is list
+        && incoming().participantUids.size() == 2
+        && incoming().participantUids[0] != incoming().participantUids[1]
+        && incoming().whiteUid in incoming().participantUids
+        && incoming().blackUid in incoming().participantUids
+        && incoming().whiteUid != incoming().blackUid
+        && request.auth.uid in incoming().participantUids
+        && isNonEmptyStr(incoming().whiteName, 1, 36)
+        && isNonEmptyStr(incoming().blackName, 1, 36)
+        && isNonEmptyStr(incoming().variant, 2, 32)
+        && isNonEmptyStr(incoming().timeControl, 2, 24)
+        && incoming().initialTimeMs is int && incoming().initialTimeMs > 0
+        && incoming().incrementMs is int && incoming().incrementMs >= 0
+        && incoming().delayMs is int && incoming().delayMs >= 0
+        && incoming().ratedGame is bool
+        && incoming().status == 'active'
+        && isNonEmptyStr(incoming().fen, 10, 160)
+        && incoming().pgn == ''
+        && incoming().lastMoveUci == ''
+        && incoming().moveCount == 0
+        && incoming().turn == 'w'
+        && incoming().whiteTimeMs == incoming().initialTimeMs
+        && incoming().blackTimeMs == incoming().initialTimeMs
+        && incoming().whiteConnected is bool && incoming().blackConnected is bool
+        && incoming().drawOfferBy == '' && incoming().takebackOfferBy == ''
+        && incoming().result == '' && incoming().resultReason == '' && incoming().winnerUid == ''
+        && isRecentTimestamp(incoming().createdAt)
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    function isValidGameMoveUpdate() {
+      return affected().hasOnly([
+          'fen', 'pgn', 'lastMoveUci', 'moveCount', 'turn',
+          'whiteTimeMs', 'blackTimeMs', 'drawOfferBy',
+          'status', 'result', 'resultReason', 'winnerUid', 'updatedAt'
+        ])
+        && ((existing().turn == 'w' && request.auth.uid == existing().whiteUid)
+          || (existing().turn == 'b' && request.auth.uid == existing().blackUid))
+        && incoming().moveCount == existing().moveCount + 1
+        && incoming().turn in ['w', 'b'] && incoming().turn != existing().turn
+        && isNonEmptyStr(incoming().fen, 10, 160)
+        && isBoundedStr(incoming().pgn, 50000)
+        && isNonEmptyStr(incoming().lastMoveUci, 4, 10)
+        && incoming().whiteTimeMs is int && incoming().whiteTimeMs >= 0
+        && incoming().blackTimeMs is int && incoming().blackTimeMs >= 0
+        && incoming().drawOfferBy == ''
+        && incoming().status in ['active', 'finished']
+        && isBoundedStr(incoming().result, 12)
+        && isBoundedStr(incoming().resultReason, 80)
+        && (incoming().winnerUid == '' || incoming().winnerUid in existing().participantUids)
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    function isValidGameResignUpdate() {
+      let expectedResult = request.auth.uid == existing().whiteUid ? '0-1' : '1-0';
+      let expectedWinner = request.auth.uid == existing().whiteUid ? existing().blackUid : existing().whiteUid;
+      return affected().hasOnly(['status', 'result', 'resultReason', 'winnerUid', 'drawOfferBy', 'updatedAt'])
+        && incoming().status == 'finished'
+        && incoming().result == expectedResult
+        && incoming().resultReason == 'Resignation'
+        && incoming().winnerUid == expectedWinner
+        && incoming().drawOfferBy == ''
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    function isValidGameDrawOfferUpdate() {
+      return affected().hasOnly(['drawOfferBy', 'updatedAt'])
+        && incoming().drawOfferBy == request.auth.uid
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    function isValidGameDrawAcceptUpdate() {
+      return affected().hasOnly(['status', 'result', 'resultReason', 'winnerUid', 'drawOfferBy', 'updatedAt'])
+        && existing().drawOfferBy != ''
+        && existing().drawOfferBy != request.auth.uid
+        && incoming().status == 'finished'
+        && incoming().result == '1/2-1/2'
+        && incoming().resultReason == 'Draw by agreement'
+        && incoming().winnerUid == ''
+        && incoming().drawOfferBy == ''
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    match /games/{gameId} {
+      allow get: if isSignedIn() && (existing().status == 'active' || request.auth.uid in existing().participantUids);
+      allow list: if isSignedIn() && (resource.data.status == 'active' || request.auth.uid in resource.data.participantUids);
+      allow create: if isSignedIn() && isValidId(gameId) && isValidGameCreate();
+      allow update: if isSignedIn() && isValidId(gameId)
+        && request.auth.uid in existing().participantUids
+        && existing().status == 'active'
+        && (isValidGameMoveUpdate() || isValidGameResignUpdate() || isValidGameDrawOfferUpdate() || isValidGameDrawAcceptUpdate());
+      allow delete: if false;
+
+      match /chat/{msgId} {
+        allow get, list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+        allow create: if isSignedIn() && isValidId(gameId) && isValidId(msgId)
+          && incoming().keys().hasOnly(['senderUid', 'senderName', 'text', 'participantUids', 'createdAt'])
+          && incoming().senderUid == request.auth.uid
+          && isNonEmptyStr(incoming().senderName, 1, 36)
+          && isNonEmptyStr(incoming().text, 1, 300)
+          && incoming().participantUids is list && incoming().participantUids.size() == 2
+          && request.auth.uid in incoming().participantUids
+          && exists(/databases/$(database)/documents/games/$(gameId))
+          && incoming().participantUids.hasAll(get(/databases/$(database)/documents/games/$(gameId)).data.participantUids)
+          && get(/databases/$(database)/documents/games/$(gameId)).data.participantUids.hasAll(incoming().participantUids)
+          && isRecentTimestamp(incoming().createdAt);
+        allow update, delete: if false;
+      }
+    }
+
+    // ---------------- FRIENDSHIPS ----------------
+    match /friendships/{friendshipId} {
+      allow get, list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isSignedIn() && isValidId(friendshipId)
+        && incoming().keys().hasOnly(['requesterUid', 'recipientUid', 'memberUids', 'requesterName', 'recipientName', 'status', 'onlineStatus', 'createdAt', 'updatedAt'])
+        && incoming().requesterUid == request.auth.uid
+        && incoming().recipientUid != request.auth.uid
+        && incoming().memberUids is list && incoming().memberUids.size() == 2
+        && incoming().requesterUid in incoming().memberUids
+        && incoming().recipientUid in incoming().memberUids
+        && isNonEmptyStr(incoming().requesterName, 1, 36)
+        && isNonEmptyStr(incoming().recipientName, 1, 36)
+        && incoming().status == 'pending'
+        && isNonEmptyStr(incoming().onlineStatus, 2, 20)
+        && isRecentTimestamp(incoming().createdAt)
+        && isRecentTimestamp(incoming().updatedAt);
+      allow update: if isSignedIn() && isValidId(friendshipId)
+        && request.auth.uid in existing().memberUids
+        && existing().status != 'blocked'
+        && affected().hasOnly(['status', 'updatedAt'])
+        && (
+          (incoming().status == 'accepted' && request.auth.uid == existing().recipientUid)
+          || incoming().status == 'blocked'
+        )
+        && isRecentTimestamp(incoming().updatedAt);
+      allow delete: if false;
+    }
+
+    // ---------------- DIRECT MESSAGES ----------------
+    match /message_threads/{threadId} {
+      allow get, list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isSignedIn() && isValidId(threadId)
+        && incoming().keys().hasOnly(['memberUids', 'lastMessage', 'createdAt', 'updatedAt'])
+        && incoming().memberUids is list && incoming().memberUids.size() == 2
+        && incoming().memberUids[0] != incoming().memberUids[1]
+        && request.auth.uid in incoming().memberUids
+        && isNonEmptyStr(incoming().lastMessage, 1, 200)
+        && isRecentTimestamp(incoming().createdAt)
+        && isRecentTimestamp(incoming().updatedAt);
+      allow update: if isSignedIn() && isValidId(threadId)
+        && request.auth.uid in existing().memberUids
+        && affected().hasOnly(['lastMessage', 'updatedAt'])
+        && isNonEmptyStr(incoming().lastMessage, 1, 200)
+        && isRecentTimestamp(incoming().updatedAt);
+      allow delete: if false;
+
+      match /messages/{msgId} {
+        allow get, list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow create: if isSignedIn() && isValidId(threadId) && isValidId(msgId)
+          && incoming().keys().hasOnly(['senderUid', 'senderName', 'text', 'memberUids', 'createdAt'])
+          && incoming().senderUid == request.auth.uid
+          && isNonEmptyStr(incoming().senderName, 1, 36)
+          && isNonEmptyStr(incoming().text, 1, 1000)
+          && incoming().memberUids is list && incoming().memberUids.size() == 2
+          && request.auth.uid in incoming().memberUids
+          && existsAfter(/databases/$(database)/documents/message_threads/$(threadId))
+          && incoming().memberUids.hasAll(getAfter(/databases/$(database)/documents/message_threads/$(threadId)).data.memberUids)
+          && getAfter(/databases/$(database)/documents/message_threads/$(threadId)).data.memberUids.hasAll(incoming().memberUids)
+          && isRecentTimestamp(incoming().createdAt);
+        allow update, delete: if false;
+      }
+    }
+
+    // ---------------- CLOUD STUDIES ----------------
+    function isValidCloudStudy() {
+      return incoming().keys().hasOnly(['ownerUid', 'ownerName', 'title', 'description', 'pgn', 'tags', 'publicVisible', 'collaboratorUids', 'chapterCount', 'createdAt', 'updatedAt'])
+        && isNonEmptyStr(incoming().ownerName, 1, 36)
+        && isNonEmptyStr(incoming().title, 1, 120)
+        && isBoundedStr(incoming().description, 1000)
+        && isBoundedStr(incoming().pgn, 90000)
+        && incoming().tags is list && incoming().tags.size() <= 10
+        && incoming().publicVisible is bool
+        && incoming().collaboratorUids is list && incoming().collaboratorUids.size() <= 20
+        && incoming().chapterCount is int && incoming().chapterCount >= 1 && incoming().chapterCount <= 64
+        && isRecentTimestamp(incoming().updatedAt);
+    }
+
+    match /cloud_studies/{studyId} {
+      allow get: if isSignedIn() && (existing().publicVisible == true || existing().ownerUid == request.auth.uid || request.auth.uid in existing().collaboratorUids);
+      allow list: if isSignedIn() && (resource.data.publicVisible == true || resource.data.ownerUid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(studyId) && incoming().ownerUid == request.auth.uid && isValidCloudStudy() && isRecentTimestamp(incoming().createdAt);
+      allow update: if isSignedIn() && isValidId(studyId) && existing().ownerUid == request.auth.uid && incoming().ownerUid == existing().ownerUid && isValidCloudStudy();
+      allow delete: if isSignedIn() && existing().ownerUid == request.auth.uid;
+    }
+
+    // ---------------- CLUBS ----------------
+    match /clubs/{clubId} {
+      allow get, list: if isSignedIn() && (resource.data.publicVisible == true || request.auth.uid in resource.data.memberUids);
+      allow create: if isSignedIn() && isValidId(clubId)
+        && incoming().keys().hasOnly(['ownerUid', 'name', 'description', 'countryIso', 'memberUids', 'memberCount', 'publicVisible', 'createdAt', 'updatedAt'])
+        && incoming().ownerUid == request.auth.uid
+        && isNonEmptyStr(incoming().name, 2, 80)
+        && isBoundedStr(incoming().description, 500)
+        && isNonEmptyStr(incoming().countryIso, 2, 8)
+        && incoming().memberUids == [request.auth.uid]
+        && incoming().memberCount == 1
+        && incoming().publicVisible is bool
+        && isRecentTimestamp(incoming().createdAt)
+        && isRecentTimestamp(incoming().updatedAt);
+      allow update: if isSignedIn() && isValidId(clubId) && (
+        (existing().ownerUid == request.auth.uid
+          && affected().hasOnly(['name', 'description', 'countryIso', 'publicVisible', 'updatedAt'])
+          && isNonEmptyStr(incoming().name, 2, 80)
+          && isBoundedStr(incoming().description, 500)
+          && isRecentTimestamp(incoming().updatedAt))
+        ||
+        (existing().publicVisible == true
+          && affected().hasOnly(['memberUids', 'memberCount', 'updatedAt'])
+          && !(request.auth.uid in existing().memberUids)
+          && request.auth.uid in incoming().memberUids
+          && incoming().memberUids.hasAll(existing().memberUids)
+          && incoming().memberUids.size() == existing().memberUids.size() + 1
+          && incoming().memberCount == existing().memberCount + 1
+          && isRecentTimestamp(incoming().updatedAt))
+      );
+      allow delete: if false;
+    }
+
+    // ---------------- TEAMS ----------------
+    match /teams/{teamId} {
+      allow get, list: if isSignedIn() && (resource.data.publicVisible == true || request.auth.uid in resource.data.memberUids);
+      allow create: if isSignedIn() && isValidId(teamId)
+        && incoming().keys().hasOnly(['captainUid', 'name', 'description', 'memberUids', 'ratingAvg', 'publicVisible', 'createdAt', 'updatedAt'])
+        && incoming().captainUid == request.auth.uid
+        && isNonEmptyStr(incoming().name, 2, 80)
+        && isBoundedStr(incoming().description, 500)
+        && incoming().memberUids == [request.auth.uid]
+        && incoming().ratingAvg is int && incoming().ratingAvg >= 100 && incoming().ratingAvg <= 3500
+        && incoming().publicVisible is bool
+        && isRecentTimestamp(incoming().createdAt)
+        && isRecentTimestamp(incoming().updatedAt);
+      allow update: if isSignedIn() && isValidId(teamId) && existing().captainUid == request.auth.uid
+        && affected().hasOnly(['name', 'description', 'publicVisible', 'updatedAt'])
+        && isNonEmptyStr(incoming().name, 2, 80)
+        && isRecentTimestamp(incoming().updatedAt);
+      allow delete: if false;
+    }
+
+    // ---------------- TOURNAMENTS & ENTRIES ----------------
+    match /tournaments/{tournamentId} {
+      allow get, list: if isSignedIn() && (resource.data.publicVisible == true || resource.data.creatorUid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(tournamentId)
+        && incoming().keys().hasOnly(['creatorUid', 'name', 'format', 'variant', 'timeControl', 'ratedGame', 'status', 'round', 'maxRounds', 'participantUids', 'publicVisible', 'createdAt', 'updatedAt'])
+        && incoming().creatorUid == request.auth.uid
+        && isNonEmptyStr(incoming().name, 2, 80)
+        && incoming().format in ['arena', 'swiss', 'simul']
+        && isNonEmptyStr(incoming().variant, 2, 32)
+        && isNonEmptyStr(incoming().timeControl, 2, 24)
+        && incoming().ratedGame is bool
+        && incoming().status == 'active'
+        && incoming().round == 1
+        && incoming().maxRounds is int && incoming().maxRounds >= 1 && incoming().maxRounds <= 20
+        && incoming().participantUids == [request.auth.uid]
+        && incoming().publicVisible is bool
+        && isRecentTimestamp(incoming().createdAt)
+        && isRecentTimestamp(incoming().updatedAt);
+      allow update: if isSignedIn() && isValidId(tournamentId) && (
+        (existing().creatorUid == request.auth.uid
+          && affected().hasOnly(['status', 'round', 'updatedAt'])
+          && isRecentTimestamp(incoming().updatedAt))
+        ||
+        (existing().publicVisible == true
+          && affected().hasOnly(['participantUids', 'updatedAt'])
+          && !(request.auth.uid in existing().participantUids)
+          && request.auth.uid in incoming().participantUids
+          && incoming().participantUids.hasAll(existing().participantUids)
+          && incoming().participantUids.size() == existing().participantUids.size() + 1
+          && isRecentTimestamp(incoming().updatedAt))
+      );
+      allow delete: if false;
+
+      match /entries/{entryId} {
+        allow get, list: if isSignedIn() && (resource.data.publicVisible == true || resource.data.userId == request.auth.uid);
+        allow create: if isOwner(entryId) && isValidId(tournamentId) && isValidId(entryId)
+          && incoming().keys().hasOnly(['userId', 'username', 'rating', 'points', 'streak', 'gamesPlayed', 'publicVisible', 'createdAt'])
+          && incoming().userId == request.auth.uid
+          && isNonEmptyStr(incoming().username, 1, 36)
+          && incoming().rating is int && incoming().rating >= 100 && incoming().rating <= 3500
+          && incoming().points == 0 && incoming().streak == 0 && incoming().gamesPlayed == 0
+          && incoming().publicVisible == true
+          && existsAfter(/databases/$(database)/documents/tournaments/$(tournamentId))
+          && isRecentTimestamp(incoming().createdAt);
+        allow update, delete: if false;
+      }
+    }
+
+    // ---------------- ABUSE REPORTS ----------------
+    match /abuse_reports/{reportId} {
+      allow get, list: if isSignedIn() && (isAdmin() || resource.data.reporterUid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(reportId)
+        && incoming().keys().hasOnly(['reporterUid', 'targetUid', 'category', 'details', 'status', 'createdAt', 'updatedAt'])
+        && incoming().reporterUid == request.auth.uid
+        && isNonEmptyStr(incoming().targetUid, 1, 128)
+        && isNonEmptyStr(incoming().category, 1, 50)
+        && isNonEmptyStr(incoming().details, 4, 1000)
+        && incoming().status == 'open'
+        && isRecentTimestamp(incoming().createdAt)
+        && isRecentTimestamp(incoming().updatedAt);
+      allow update: if isAdmin() && isValidId(reportId)
+        && affected().hasOnly(['status', 'updatedAt'])
+        && incoming().status in ['reviewed', 'dismissed']
+        && isRecentTimestamp(incoming().updatedAt);
+      allow delete: if false;
+    }
+  }
+}

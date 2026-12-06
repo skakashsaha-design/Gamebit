@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-chesshub-7c80fd1a-15f9-41cb-85ee-b807153588f0</string>
+    <string name="recaptcha_site_key" translatable="false">6LddvEAuAAAAAN1XQYYeSlPyCsbNC9uGDWXeNmpS</string>
+</resources>

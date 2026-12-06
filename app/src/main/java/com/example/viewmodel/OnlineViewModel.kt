@@ -30,6 +30,7 @@ import com.example.data.remote.TeamDoc
 import com.example.data.remote.TournamentDoc
 import com.example.data.remote.TournamentEntryDoc
 import com.example.data.remote.WebSocketConnectionState
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -224,8 +225,8 @@ class OnlineViewModel(
         ticketJob = viewModelScope.launch {
             repo.observeMatchTicket(ticketId)
                 .catch { e ->
-                    if (e is CancellationException) throw e
-                    _statusMessage.value = e.localizedMessage
+                    val root = unwrapFirestoreErrorOrThrow(e)
+                    _statusMessage.value = root.localizedMessage
                 }
                 .collect { ticket ->
                     if (ticket != null && ticket.status == "matched" && ticket.matchedGameId.isNotBlank()) {
@@ -254,14 +255,14 @@ class OnlineViewModel(
         activeGameJob = viewModelScope.launch {
             repo.observeGame(gameId)
                 .catch { e ->
-                    if (e is CancellationException) throw e
-                    _statusMessage.value = "Game sync error: ${e.localizedMessage}"
+                    val root = unwrapFirestoreErrorOrThrow(e)
+                    _statusMessage.value = "Game sync error: ${root.localizedMessage}"
                 }
                 .collect { doc -> _activeGameDoc.value = doc }
         }
         activeChatJob = viewModelScope.launch {
             repo.observeGameChat(gameId)
-                .catch { e -> if (e is CancellationException) throw e }
+                .catch { e -> unwrapFirestoreErrorOrThrow(e) }
                 .collect { msgs -> _activeGameChat.value = msgs }
         }
         viewModelScope.launch { repo.updatePresence("in_game", gameId) }
@@ -411,7 +412,7 @@ class OnlineViewModel(
         dmJob?.cancel()
         dmJob = viewModelScope.launch {
             repo.observeDirectMessages(threadId)
-                .catch { e -> if (e is CancellationException) throw e }
+                .catch { e -> unwrapFirestoreErrorOrThrow(e) }
                 .collect { _directMessages.value = it }
         }
     }
@@ -481,7 +482,7 @@ class OnlineViewModel(
         tournamentEntriesJob?.cancel()
         tournamentEntriesJob = viewModelScope.launch {
             repo.observeTournamentEntries(tournamentId)
-                .catch { e -> if (e is CancellationException) throw e }
+                .catch { e -> unwrapFirestoreErrorOrThrow(e) }
                 .collect { _selectedTournamentEntries.value = it }
         }
     }
@@ -518,7 +519,7 @@ class OnlineViewModel(
         if (!_isAdmin.value) return
         viewModelScope.launch {
             repo.observeAdminReports()
-                .catch { e -> if (e is CancellationException) throw e }
+                .catch { e -> unwrapFirestoreErrorOrThrow(e) }
                 .collect { _adminReports.value = it }
         }
     }
@@ -530,12 +531,20 @@ class OnlineViewModel(
         }
     }
 
+    private fun unwrapFirestoreErrorOrThrow(error: Throwable): Throwable {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        return firestoreError ?: error
+    }
+
     private fun <T> Flow<T>.toUiState(label: String): Flow<UiState<T>> =
         this.map<T, UiState<T>> { UiState.Success(it) }
             .catch { error ->
-                if (error is CancellationException) throw error
-                Log.w("OnlineVM", "Error observing $label", error)
-                emit(UiState.Error(error.message ?: "Failed to load $label"))
+                val rootError = unwrapFirestoreErrorOrThrow(error)
+                Log.w("OnlineVM", "Error observing $label", rootError)
+                emit(UiState.Error(rootError.message ?: "Failed to load $label"))
             }
 
     override fun onCleared() {

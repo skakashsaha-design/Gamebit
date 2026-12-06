@@ -89,18 +89,20 @@ import com.example.ui.components.PlayerAvatarView
 import com.example.ui.components.drawChessPiece
 import com.example.viewmodel.PlayMode
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import com.example.ui.components.GamebitDialog
+import com.example.auth.GoogleSignInButton
 import com.example.ui.components.GamebitLogo
 
 @Composable
@@ -108,11 +110,13 @@ fun AuthScreen(
     isSigningIn: Boolean,
     defaultServerUrl: String,
     errorMessage: String?,
+    onFirebaseGoogleSuccess: () -> Unit = {},
+    onFirebaseGoogleError: (String) -> Unit = {},
     onSignInClick: (serverUrl: String, usernameOrEmail: String, password: String) -> Unit,
     onRegisterClick: (serverUrl: String, username: String, email: String, password: String) -> Unit,
-    onGoogleSignInClick: (serverUrl: String, idToken: String, displayName: String?) -> Unit = { _, _, _ -> },
     onContinueOfflineClick: () -> Unit,
 ) {
+    var showCustomRestPanel by remember { mutableStateOf(false) }
     var authTab by remember { mutableStateOf(0) } // 0 = Sign In, 1 = Create Account
     var serverUrl by remember(defaultServerUrl) { mutableStateOf(defaultServerUrl) }
     var usernameOrEmail by remember { mutableStateOf("") }
@@ -120,7 +124,6 @@ fun AuthScreen(
     var registerEmail by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
-    var showGoogleDialog by remember { mutableStateOf(false) }
 
     Scaffold { innerPadding ->
         Box(
@@ -158,83 +161,24 @@ fun AuthScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "Gamebit Online & Offline",
+                            text = stringResource(R.string.cloud_signin_title),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Connect to a Gamebit REST + WebSocket server for rated matchmaking, server-validated clocks, leaderboards, and clubs — or continue offline for complete local play, bots, analysis, puzzles, and lessons.",
+                            text = stringResource(R.string.cloud_signin_subtitle),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-
-                        TabRow(selectedTabIndex = authTab) {
-                            Tab(selected = authTab == 0, onClick = { authTab = 0 }, text = { Text("Sign In") })
-                            Tab(selected = authTab == 1, onClick = { authTab = 1 }, text = { Text("Create Account") })
-                        }
-
-                        OutlinedTextField(
-                            value = serverUrl,
-                            onValueChange = { serverUrl = it },
-                            label = { Text("Gamebit Server URL (HTTPS)") },
-                            leadingIcon = { Icon(Icons.Default.CloudDone, contentDescription = null) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("auth_server_url_input"),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        )
-
-                        if (authTab == 0) {
-                            OutlinedTextField(
-                                value = usernameOrEmail,
-                                onValueChange = { usernameOrEmail = it },
-                                label = { Text("Username or Email") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("auth_identifier_input"),
-                            )
-                        } else {
-                            OutlinedTextField(
-                                value = registerUsername,
-                                onValueChange = { registerUsername = it },
-                                label = { Text("Username") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("auth_register_username_input"),
-                            )
-                            OutlinedTextField(
-                                value = registerEmail,
-                                onValueChange = { registerEmail = it },
-                                label = { Text("Email Address") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("auth_register_email_input"),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = { Text("Password") },
-                            singleLine = true,
-                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            trailingIcon = {
-                                IconButton(onClick = { showPassword = !showPassword }) {
-                                    Icon(
-                                        imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = if (showPassword) "Hide password" else "Show password",
-                                    )
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("auth_password_input"),
                         )
 
                         if (!errorMessage.isNullOrBlank()) {
                             Surface(
                                 color = MaterialTheme.colorScheme.errorContainer,
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().testTag("auth_error_banner"),
                             ) {
                                 Text(
                                     text = errorMessage,
@@ -245,47 +189,11 @@ fun AuthScreen(
                             }
                         }
 
-                        Button(
-                            onClick = {
-                                if (authTab == 0) {
-                                    onSignInClick(serverUrl, usernameOrEmail, password)
-                                } else {
-                                    onRegisterClick(serverUrl, registerUsername, registerEmail, password)
-                                }
-                            },
+                        GoogleSignInButton(
+                            onAuthSuccess = onFirebaseGoogleSuccess,
+                            onAuthError = onFirebaseGoogleError,
                             enabled = !isSigningIn,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .testTag("online_sign_in_button"),
-                        ) {
-                            if (isSigningIn) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text("Connecting...")
-                            } else {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text(if (authTab == 0) stringResource(R.string.sign_in_online) else "Register & Connect")
-                            }
-                        }
-
-                        OutlinedButton(
-                            onClick = { showGoogleDialog = true },
-                            enabled = !isSigningIn,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("google_sign_in_btn"),
-                        ) {
-                            Icon(Icons.Default.AccountCircle, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Continue with Google")
-                        }
+                        )
 
                         OutlinedButton(
                             onClick = onContinueOfflineClick,
@@ -299,6 +207,112 @@ fun AuthScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.continue_offline))
                         }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                        TextButton(
+                            onClick = { showCustomRestPanel = !showCustomRestPanel },
+                            modifier = Modifier.fillMaxWidth().testTag("toggle_custom_rest_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (showCustomRestPanel) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.custom_rest_server_toggle))
+                        }
+
+                        AnimatedVisibility(visible = showCustomRestPanel) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TabRow(selectedTabIndex = authTab) {
+                                    Tab(selected = authTab == 0, onClick = { authTab = 0 }, text = { Text("Sign In") })
+                                    Tab(selected = authTab == 1, onClick = { authTab = 1 }, text = { Text("Create Account") })
+                                }
+
+                                OutlinedTextField(
+                                    value = serverUrl,
+                                    onValueChange = { serverUrl = it },
+                                    label = { Text("Gamebit Server URL (HTTPS)") },
+                                    leadingIcon = { Icon(Icons.Default.CloudDone, contentDescription = null) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("auth_server_url_input"),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                )
+
+                                if (authTab == 0) {
+                                    OutlinedTextField(
+                                        value = usernameOrEmail,
+                                        onValueChange = { usernameOrEmail = it },
+                                        label = { Text("Username or Email") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth().testTag("auth_identifier_input"),
+                                    )
+                                } else {
+                                    OutlinedTextField(
+                                        value = registerUsername,
+                                        onValueChange = { registerUsername = it },
+                                        label = { Text("Username") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth().testTag("auth_register_username_input"),
+                                    )
+                                    OutlinedTextField(
+                                        value = registerEmail,
+                                        onValueChange = { registerEmail = it },
+                                        label = { Text("Email Address") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth().testTag("auth_register_email_input"),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                    )
+                                }
+
+                                OutlinedTextField(
+                                    value = password,
+                                    onValueChange = { password = it },
+                                    label = { Text("Password") },
+                                    singleLine = true,
+                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showPassword = !showPassword }) {
+                                            Icon(
+                                                imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                contentDescription = if (showPassword) "Hide password" else "Show password",
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("auth_password_input"),
+                                )
+
+                                Button(
+                                    onClick = {
+                                        if (authTab == 0) {
+                                            onSignInClick(serverUrl, usernameOrEmail, password)
+                                        } else {
+                                            onRegisterClick(serverUrl, registerUsername, registerEmail, password)
+                                        }
+                                    },
+                                    enabled = !isSigningIn,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("online_sign_in_button"),
+                                ) {
+                                    if (isSigningIn) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text("Connecting...")
+                                    } else {
+                                        Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(if (authTab == 0) stringResource(R.string.sign_in_online) else "Register & Connect")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -307,60 +321,6 @@ fun AuthScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-        }
-    }
-
-    if (showGoogleDialog) {
-        var googleIdToken by remember { mutableStateOf("") }
-        var displayName by remember { mutableStateOf("") }
-        var tokenError by remember { mutableStateOf<String?>(null) }
-
-        GamebitDialog(
-            onDismissRequest = { showGoogleDialog = false },
-            title = "Continue with Google",
-            subtitle = "Exchange a Google OAuth ID token directly with your Gamebit REST server (zero Firebase).",
-            actions = {
-                androidx.compose.material3.TextButton(onClick = { showGoogleDialog = false }) {
-                    Text("Cancel")
-                }
-                Button(
-                    onClick = {
-                        if (googleIdToken.trim().length < 10) {
-                            tokenError = "Paste a valid Google OAuth ID token (at least 10 characters)."
-                        } else {
-                            showGoogleDialog = false
-                            onGoogleSignInClick(
-                                serverUrl,
-                                googleIdToken.trim(),
-                                displayName.trim().takeIf { it.isNotBlank() },
-                            )
-                        }
-                    },
-                ) {
-                    Text("Verify & Sign In")
-                }
-            },
-        ) {
-            OutlinedTextField(
-                value = googleIdToken,
-                onValueChange = {
-                    googleIdToken = it
-                    tokenError = null
-                },
-                label = { Text("Google OAuth ID Token") },
-                modifier = Modifier.fillMaxWidth().testTag("google_id_token_input"),
-                maxLines = 3,
-            )
-            OutlinedTextField(
-                value = displayName,
-                onValueChange = { displayName = it },
-                label = { Text("Display Name (optional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            tokenError?.let { err ->
-                Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }
     }

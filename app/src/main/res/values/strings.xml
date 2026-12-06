@@ -29,4 +29,15 @@
     <string name="settings">Settings</string>
     <string name="profile">Profile</string>
     <string name="independent_notice">Gamebit is an independent chess platform and is not affiliated with or endorsed by Lichess or Chess.com.</string>
+    <string name="cloud_signin_title">Gamebit Cloud &amp; AI</string>
+    <string name="cloud_signin_subtitle">Sign in with Google for Firebase Cloud matchmaking, live leaderboards, tournaments, friends, and cloud studies — or continue offline with full local bots, analysis, and Gemini AI coaching.</string>
+    <string name="custom_rest_server_toggle">Connect Custom REST Server</string>
+    <string name="gemini_coach_title">Gemini AI Chess Coach</string>
+    <string name="gemini_coach_subtitle">Powered by Firebase AI Logic — get deep positional plans, tactical threats, and Q&amp;A for the current board.</string>
+    <string name="gemini_explain_position">Explain Position</string>
+    <string name="gemini_structured_plan">Structured Plan</string>
+    <string name="gemini_ask_hint">Ask coach about a move or plan…</string>
+    <string name="gemini_send">Ask</string>
+    <string name="gemini_reset">Clear</string>
+    <string name="gemini_retry">Retry</string>
 </resources>
