@@ -54,12 +54,13 @@ jobs:
           gradle-version: '9.3.1'
           cache-disabled: true
 
-      # Keep the existing debugConfig signing configuration working cleanly.
+      # Create debug signing key
       - name: Create debug keystore
         shell: bash
         working-directory: ${{ github.workspace }}
         run: |
           rm -f "$GITHUB_WORKSPACE/debug.keystore"
+
           keytool -genkeypair \
             -v \
             -keystore "$GITHUB_WORKSPACE/debug.keystore" \
@@ -79,6 +80,7 @@ jobs:
             -keystore "$GITHUB_WORKSPACE/debug.keystore" \
             -storepass android
 
+      # Create .env if missing
       - name: Create .env if missing
         shell: bash
         run: |
@@ -86,10 +88,33 @@ jobs:
             touch .env
           fi
 
+      # Restore Firebase configuration
+      - name: Restore Firebase configuration
+        shell: bash
+        env:
+          FIREBASE_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${FIREBASE_JSON:-}" ]; then
+            echo "::error::GOOGLE_SERVICES_JSON secret is missing."
+            exit 1
+          fi
+
+          mkdir -p app
+          umask 077
+          printf '%s' "$FIREBASE_JSON" > app/google-services.json
+
+          python3 -m json.tool app/google-services.json > /dev/null
+
+          echo "Firebase configuration restored successfully."
+
+      # Build APK
       - name: Build Fresh Universal Debug APK
         shell: bash
         run: |
           set -euo pipefail
+
           SHORT_SHA="${GITHUB_SHA::7}"
           VERSION_CODE="${GITHUB_RUN_NUMBER}"
           VERSION_NAME="2.0.0-r${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}-${SHORT_SHA}"
@@ -97,6 +122,7 @@ jobs:
           rm -rf app/build/outputs/apk artifacts
 
           GRADLE_FLAGS="--no-daemon --no-build-cache --rerun-tasks --stacktrace"
+
           gradle :app:clean :app:assembleDebug \
             $GRADLE_FLAGS \
             -PappVersionCode="$VERSION_CODE" \
@@ -104,31 +130,40 @@ jobs:
             -Dorg.gradle.workers.max=2 \
             "-Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
+      # Verify APK
       - name: Verify APK exists
         shell: bash
         run: |
           set -euo pipefail
+
           APK="app/build/outputs/apk/debug/app-debug.apk"
+
           if [ ! -f "$APK" ]; then
-            echo "ERROR: APK was not created."
-            find app/build/outputs -type f -maxdepth 6 || true
+            echo "::error::APK was not created."
+            find app/build/outputs -maxdepth 6 -type f || true
             exit 1
           fi
+
           ls -lh "$APK"
 
+      # Verify APK signature
       - name: Verify APK signature
         run: |
-          $ANDROID_HOME/build-tools/36.0.0/apksigner verify \
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify \
             --verbose \
             app/build/outputs/apk/debug/app-debug.apk
 
+      # Package APK and create build summary
       - name: Package APK & Publish Build Summary
         shell: bash
         run: |
           set -euo pipefail
+
           SHORT_SHA="${GITHUB_SHA::7}"
           APK_NAME="Gamebit-v2.0.0-run${GITHUB_RUN_NUMBER}-a${GITHUB_RUN_ATTEMPT}-${SHORT_SHA}.apk"
+
           mkdir -p artifacts
+
           cp app/build/outputs/apk/debug/app-debug.apk "artifacts/${APK_NAME}"
 
           SHA256="$(sha256sum "artifacts/${APK_NAME}" | awk '{print $1}')"
@@ -141,16 +176,16 @@ jobs:
             echo ""
             echo "| Field | Value |"
             echo "|---|---|"
-            echo "| **APK File** | \`${APK_NAME}\` |"
-            echo "| **Version** | \`2.0.0-r${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}-${SHORT_SHA}\` (code \`${GITHUB_RUN_NUMBER}\`) |"
-            echo "| **Commit** | \`${SHORT_SHA}\` — ${COMMIT_MSG} |"
-            echo "| **Built At** | ${BUILD_UTC} |"
-            echo "| **Size** | ${SIZE_BYTES} bytes |"
-            echo "| **SHA-256** | \`${SHA256}\` |"
-            echo ""
-            echo "> **Note:** Use **Run workflow** on a branch to build the newest commit. Clicking **Re-run all jobs** rebuilds that specific run's commit cleanly with zero build cache."
+            echo "| APK File | \`${APK_NAME}\` |"
+            echo "| Version | \`2.0.0-r${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}-${SHORT_SHA}\` |"
+            echo "| Version Code | \`${GITHUB_RUN_NUMBER}\` |"
+            echo "| Commit | \`${SHORT_SHA}\` - ${COMMIT_MSG} |"
+            echo "| Built At | ${BUILD_UTC} |"
+            echo "| Size | ${SIZE_BYTES} bytes |"
+            echo "| SHA-256 | \`${SHA256}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Upload APK
       - name: Upload Fresh APK Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -191,6 +226,7 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      # Create debug signing key
       - name: Create debug keystore
         shell: bash
         working-directory: ${{ github.workspace }}
@@ -217,6 +253,28 @@ jobs:
             touch .env
           fi
 
+      # Restore Firebase configuration
+      - name: Restore Firebase configuration
+        shell: bash
+        env:
+          FIREBASE_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${FIREBASE_JSON:-}" ]; then
+            echo "::error::GOOGLE_SERVICES_JSON secret is missing."
+            exit 1
+          fi
+
+          mkdir -p app
+          umask 077
+          printf '%s' "$FIREBASE_JSON" > app/google-services.json
+
+          python3 -m json.tool app/google-services.json > /dev/null
+
+          echo "Firebase configuration restored successfully."
+
+      # Unit and Robolectric tests
       - name: Run Unit and Robolectric Tests
         run: |
           gradle :app:testDebugUnitTest \
@@ -225,6 +283,7 @@ jobs:
             -Dorg.gradle.workers.max=2 \
             "-Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
+      # Android lint
       - name: Run Android Lint
         run: |
           gradle :app:lintDebug \
@@ -233,6 +292,7 @@ jobs:
             -Dorg.gradle.workers.max=2 \
             "-Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
+      # Upload reports
       - name: Upload Test & Lint Reports
         if: always()
         uses: actions/upload-artifact@v4
