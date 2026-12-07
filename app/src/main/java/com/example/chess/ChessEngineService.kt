@@ -47,6 +47,11 @@ class ChessEngineService : Service() {
     private var serviceScope: CoroutineScope? = null
 
     private var lowMemoryMode: Boolean = false
+    private var engineAddonId: String = EngineAddonProfile.GAMEBIT_STANDARD.id
+    private var nnueWeights: NnueWeightsProfile? = null
+    private var nnueEnabled: Boolean = false
+    private var threads: Int = 1
+    private var hashMb: Int = 16
     private var uciEngine: UciChessEngine = UciChessEngine(lowMemoryMode = false)
     private var analysisJob: Job? = null
     private var reviewJob: Job? = null
@@ -128,6 +133,29 @@ class ChessEngineService : Service() {
         lowMemoryMode = enabled
     }
 
+    fun updateEngineConfiguration(
+        lowMemory: Boolean,
+        addonId: String,
+        nnueProfile: NnueWeightsProfile?,
+        useNnue: Boolean,
+        threadsCount: Int,
+        hashMemoryMb: Int,
+    ) {
+        lowMemoryMode = lowMemory
+        engineAddonId = EngineAddonProfile.fromId(addonId).id
+        nnueWeights = nnueProfile
+        nnueEnabled = useNnue
+        threads = threadsCount.coerceIn(1, 4)
+        hashMb = hashMemoryMb.coerceIn(4, 64)
+        uciEngine.configure(
+            engineAddonId = engineAddonId,
+            nnueWeights = nnueWeights,
+            useNnue = nnueEnabled,
+            threads = threads,
+            hashMb = hashMb,
+        )
+    }
+
     fun startPositionAnalysis(
         state: ChessBoardState,
         maxDepth: Int,
@@ -140,9 +168,20 @@ class ChessEngineService : Service() {
         _isSearching.value = true
         _serviceState.value = EngineServiceState.ANALYZING
 
+        val activeAddon = engineAddonId
+        val activeNnue = if (nnueEnabled) nnueWeights else null
+        val activeThreads = threads
+        val activeHash = hashMb
+
         analysisJob = scope.launch(dispatcher) {
             recordWorkerThread()
-            val engine = ChessEngine(lowMemoryMode)
+            val engine = ChessEngine(
+                lowMemoryMode = lowMemoryMode,
+                engineAddonId = activeAddon,
+                nnueWeights = activeNnue,
+                threads = activeThreads,
+                hashMb = activeHash,
+            )
             val clampedDepth = if (lowMemoryMode) maxDepth.coerceAtMost(3) else maxDepth.coerceIn(1, 5)
             val clampedMultiPv = if (lowMemoryMode) 1 else multiPv.coerceIn(1, 3)
 
@@ -192,9 +231,19 @@ class ChessEngineService : Service() {
         _isSearching.value = true
 
         return try {
+            val activeAddon = engineAddonId
+            val activeNnue = if (nnueEnabled) nnueWeights else null
+            val activeThreads = threads
+            val activeHash = hashMb
             withContext(dispatcher) {
                 recordWorkerThread()
-                val engine = ChessEngine(lowMemoryModeOverride)
+                val engine = ChessEngine(
+                    lowMemoryMode = lowMemoryModeOverride,
+                    engineAddonId = activeAddon,
+                    nnueWeights = activeNnue,
+                    threads = activeThreads,
+                    hashMb = activeHash,
+                )
                 engine.reviewGame(
                     initialState = initialState,
                     moves = moves,

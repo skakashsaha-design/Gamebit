@@ -268,7 +268,7 @@ class ChessPuzzleDaoAndMigrationTest {
         helper.writableDatabase.close()
 
         val migratedDb = Room.databaseBuilder(context, ChessHubDatabase::class.java, dbName)
-            .addMigrations(ChessHubDatabase.MIGRATION_1_2)
+            .addMigrations(ChessHubDatabase.MIGRATION_1_2, ChessHubDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 
@@ -294,5 +294,64 @@ class ChessPuzzleDaoAndMigrationTest {
             migratedDb.close()
             dbFile.delete()
         }
+    }
+
+    @Test
+    fun `room v3 persists local game outcome, movesUci, moveCount, timestamps, and normalized moves`() = runTest {
+        val repo = LocalChessRepository(
+            dao = db.chessHubDao(),
+            puzzleDao = db.chessPuzzleDao(),
+            mediaDao = db.mediaAndNewsDao(),
+        )
+        val game = com.example.data.local.LocalGameEntity(
+            id = "v3_game_1",
+            whiteName = "Player",
+            blackName = "Bot",
+            whiteRating = 1520,
+            blackRating = 1500,
+            result = "1-0",
+            resultReason = "Checkmate",
+            variant = "Standard",
+            timeControl = "5+3",
+            mode = "Bot",
+            openingEco = "C20",
+            openingName = "King's Pawn",
+            initialFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            finalFen = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3",
+            pgn = "1. e4 e5",
+            movesUci = "e2e4 e7e5",
+            moveCount = 2,
+            createdAt = 1000L,
+            endedAt = 2000L,
+        )
+        val moves = listOf(
+            com.example.data.local.LocalGameMoveEntity(
+                gameId = "v3_game_1",
+                ply = 1,
+                san = "e4",
+                uci = "e2e4",
+                fenAfter = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+                timestampMs = 1200L,
+            ),
+            com.example.data.local.LocalGameMoveEntity(
+                gameId = "v3_game_1",
+                ply = 2,
+                san = "e5",
+                uci = "e7e5",
+                fenAfter = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2",
+                timestampMs = 1500L,
+            ),
+        )
+        repo.saveGameWithMoves(game, moves)
+
+        val storedGames = repo.observeGamesByOutcome("1-0").first()
+        assertEquals(1, storedGames.size)
+        assertEquals("e2e4 e7e5", storedGames.first().movesUci)
+        assertEquals(2, storedGames.first().moveCount)
+        assertEquals(2000L, storedGames.first().endedAt)
+
+        val storedMoves = repo.observeMovesForGame("v3_game_1").first()
+        assertEquals(listOf("e4", "e5"), storedMoves.map { it.san })
+        assertEquals(listOf("e2e4", "e7e5"), storedMoves.map { it.uci })
     }
 }

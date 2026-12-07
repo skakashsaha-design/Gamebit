@@ -207,6 +207,19 @@ data class AbuseReportDoc(
 )
 
 @JsonClass(generateAdapter = true)
+data class DailyPuzzleDoc(
+    val id: String = "",
+    val puzzleDate: String = "",
+    val title: String = "Daily Tactical Puzzle",
+    val fen: String = "",
+    val solutionUci: List<String> = emptyList(),
+    val rating: Int = 1500,
+    val themes: List<String> = emptyList(),
+    val hint: String = "",
+    val explanation: String = "",
+)
+
+@JsonClass(generateAdapter = true)
 data class RatingDeltaResult(
     val ratedGame: Boolean,
     val timeCategory: String,

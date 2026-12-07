@@ -35,6 +35,7 @@
     <string name="gemini_coach_title">Gemini AI Chess Coach</string>
     <string name="gemini_coach_subtitle">Powered by Firebase AI Logic — get deep positional plans, tactical threats, and Q&amp;A for the current board.</string>
     <string name="gemini_explain_position">Explain Position</string>
+    <string name="gemini_suggest_move">Suggest Best Move</string>
     <string name="gemini_structured_plan">Structured Plan</string>
     <string name="gemini_ask_hint">Ask coach about a move or plan…</string>
     <string name="gemini_send">Ask</string>

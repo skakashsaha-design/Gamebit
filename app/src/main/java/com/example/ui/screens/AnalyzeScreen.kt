@@ -156,6 +156,7 @@ fun AnalyzeScreen(
     geminiStructuredState: GeminiStructuredUiState = GeminiStructuredUiState.Idle,
     geminiMessages: List<GeminiCoachMessage> = emptyList(),
     onGeminiExplainPosition: () -> Unit = {},
+    onGeminiSuggestBestMove: () -> Unit = {},
     onGeminiStructuredPlan: () -> Unit = {},
     onGeminiAskQuestion: (String) -> Unit = {},
     onGeminiReset: () -> Unit = {},
@@ -213,6 +214,7 @@ fun AnalyzeScreen(
                 geminiStructuredState = geminiStructuredState,
                 geminiMessages = geminiMessages,
                 onGeminiExplainPosition = onGeminiExplainPosition,
+                onGeminiSuggestBestMove = onGeminiSuggestBestMove,
                 onGeminiStructuredPlan = onGeminiStructuredPlan,
                 onGeminiAskQuestion = onGeminiAskQuestion,
                 onGeminiReset = onGeminiReset,
@@ -313,6 +315,7 @@ private fun AnalysisBoardTab(
     geminiStructuredState: GeminiStructuredUiState,
     geminiMessages: List<GeminiCoachMessage>,
     onGeminiExplainPosition: () -> Unit,
+    onGeminiSuggestBestMove: () -> Unit = {},
     onGeminiStructuredPlan: () -> Unit,
     onGeminiAskQuestion: (String) -> Unit,
     onGeminiReset: () -> Unit,
@@ -698,6 +701,7 @@ private fun AnalysisBoardTab(
                 questionDraft = geminiQuestion,
                 onQuestionDraftChange = { geminiQuestion = it },
                 onExplainPosition = onGeminiExplainPosition,
+                onSuggestBestMove = onGeminiSuggestBestMove,
                 onStructuredPlan = onGeminiStructuredPlan,
                 onAskQuestion = {
                     val q = geminiQuestion.trim()
@@ -1394,6 +1398,7 @@ private fun GeminiChessCoachCard(
     questionDraft: String,
     onQuestionDraftChange: (String) -> Unit,
     onExplainPosition: () -> Unit,
+    onSuggestBestMove: () -> Unit = {},
     onStructuredPlan: () -> Unit,
     onAskQuestion: () -> Unit,
     onReset: () -> Unit,
@@ -1467,6 +1472,13 @@ private fun GeminiChessCoachCard(
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(stringResource(R.string.gemini_explain_position))
+                }
+                FilledTonalButton(
+                    onClick = onSuggestBestMove,
+                    enabled = !isStreaming,
+                    modifier = Modifier.testTag("gemini_suggest_move_btn"),
+                ) {
+                    Text(stringResource(R.string.gemini_suggest_move))
                 }
                 FilledTonalButton(
                     onClick = onStructuredPlan,

@@ -34,10 +34,13 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
@@ -60,7 +63,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,26 +74,36 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.chess.BoardHighlight
+import com.example.chess.ChessBoardState
 import com.example.chess.ChessVariant
 import com.example.chess.CountryCatalog
+import com.example.chess.Move
+import com.example.chess.MoveGenerator
 import com.example.chess.Piece
 import com.example.chess.PieceColor
 import com.example.chess.PieceType
+import com.example.chess.Square
 import com.example.chess.TimeControl
 import com.example.data.local.AppSettings
 import com.example.data.local.LocalGameEntity
 import com.example.data.local.PuzzlesAndLessonsCatalog
+import com.example.data.remote.DailyPuzzleDoc
 import com.example.data.remote.PublicProfileDoc
 import com.example.data.remote.TournamentDoc
+import com.example.ui.components.ChessBoardView
 import com.example.ui.components.PlayerAvatarView
 import com.example.ui.components.drawChessPiece
+import com.example.ui.theme.ChessBoardThemes
 import com.example.viewmodel.PlayMode
+import kotlinx.coroutines.delay
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.rememberScrollState
@@ -346,6 +362,11 @@ fun HomeScreen(
     onToggleHomeCard: (String) -> Unit,
     onReorderHomeCard: (String, Int) -> Unit,
     onSwitchToOnlineSignIn: () -> Unit,
+    dailyPuzzle: DailyPuzzleDoc? = null,
+    isDailyPuzzleSolved: Boolean = false,
+    onRefreshDailyPuzzle: () -> Unit = {},
+    onDailyPuzzleAttempted: (String, Boolean, Int, Long) -> Unit = { _, _, _, _ -> },
+    onPlayDailyPuzzleMoveSfx: (Boolean, Boolean, Boolean) -> Unit = { _, _, _ -> },
 ) {
     var showCustomizeSheet by remember { mutableStateOf(false) }
 
@@ -514,13 +535,14 @@ fun HomeScreen(
                     testTag = "card_active_game",
                     onClick = { onNavigateToTab(1) },
                 )
-                "daily_puzzle" -> HomeFeatureCard(
-                    title = stringResource(R.string.daily_puzzle),
-                    subtitle = "Rated ${settings.localPuzzleRating} • Best Streak ${settings.puzzleBestStreak} • 16 tactical themes",
-                    icon = Icons.Default.Extension,
-                    actionLabel = "Solve Now",
-                    testTag = "card_daily_puzzle",
-                    onClick = onOpenPuzzleMode,
+                "daily_puzzle" -> HomeDailyPuzzleCard(
+                    puzzleDoc = dailyPuzzle,
+                    alreadySolvedToday = isDailyPuzzleSolved,
+                    settings = settings,
+                    onRefreshPuzzle = onRefreshDailyPuzzle,
+                    onPuzzleAttempted = onDailyPuzzleAttempted,
+                    onPlayMoveSfx = onPlayDailyPuzzleMoveSfx,
+                    onOpenFullTactics = onOpenPuzzleMode,
                 )
                 "recent_games" -> Card(
                     modifier = Modifier.fillMaxWidth().testTag("card_recent_games"),
@@ -750,6 +772,224 @@ private fun HomeFeatureCard(
                         modifier = Modifier.size(14.dp),
                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeDailyPuzzleCard(
+    puzzleDoc: DailyPuzzleDoc?,
+    alreadySolvedToday: Boolean,
+    settings: AppSettings,
+    onRefreshPuzzle: () -> Unit,
+    onPuzzleAttempted: (String, Boolean, Int, Long) -> Unit,
+    onPlayMoveSfx: (Boolean, Boolean, Boolean) -> Unit,
+    onOpenFullTactics: () -> Unit,
+) {
+    val activePuzzle = remember(puzzleDoc) {
+        if (puzzleDoc != null && puzzleDoc.fen.isNotBlank() && puzzleDoc.solutionUci.isNotEmpty()) {
+            puzzleDoc
+        } else {
+            val fallbackList = PuzzlesAndLessonsCatalog.OFFLINE_PUZZLES
+            val daySeed = (System.currentTimeMillis() / 86_400_000L).toInt().coerceAtLeast(0)
+            val fallback = fallbackList[daySeed % fallbackList.size]
+            DailyPuzzleDoc(
+                id = fallback.id,
+                puzzleDate = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()),
+                title = fallback.title,
+                fen = fallback.fen,
+                solutionUci = fallback.solutionUci,
+                rating = fallback.rating,
+                themes = fallback.themes,
+                hint = fallback.hint,
+                explanation = fallback.explanation,
+            )
+        }
+    }
+    val initialBoard = remember(activePuzzle.id, activePuzzle.fen) {
+        ChessBoardState.fromFen(activePuzzle.fen).getOrElse { ChessBoardState.standard() }
+    }
+    var boardState by remember(activePuzzle.id, activePuzzle.fen) { mutableStateOf(initialBoard) }
+    var plyIndex by remember(activePuzzle.id, activePuzzle.fen) { mutableIntStateOf(0) }
+    var lastMove by remember(activePuzzle.id, activePuzzle.fen) { mutableStateOf<Move?>(null) }
+    var attempts by remember(activePuzzle.id, activePuzzle.fen) { mutableIntStateOf(0) }
+    var solved by remember(activePuzzle.id, activePuzzle.fen) { mutableStateOf(false) }
+    var wrongFlash by remember(activePuzzle.id, activePuzzle.fen) { mutableStateOf(false) }
+    var hintHighlight by remember(activePuzzle.id, activePuzzle.fen) { mutableStateOf<Square?>(null) }
+    var showHintText by remember(activePuzzle.id, activePuzzle.fen) { mutableStateOf(false) }
+    val startedAtMs by remember(activePuzzle.id, activePuzzle.fen) { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val legalMoves = remember(boardState) { MoveGenerator.legalMoves(boardState) }
+    val boardTheme = remember(settings.boardThemeId, settings.highContrast) {
+        if (settings.highContrast) ChessBoardThemes.last()
+        else ChessBoardThemes.firstOrNull { it.id == settings.boardThemeId } ?: ChessBoardThemes.first()
+    }
+    val solverColor = initialBoard.sideToMove
+    val waitingForOpponentReply = !solved && plyIndex < activePuzzle.solutionUci.size && boardState.sideToMove != solverColor
+
+    LaunchedEffect(waitingForOpponentReply, plyIndex, activePuzzle.id) {
+        if (waitingForOpponentReply && plyIndex < activePuzzle.solutionUci.size) {
+            delay(320L)
+            val replyUci = activePuzzle.solutionUci[plyIndex]
+            val replyMove = MoveGenerator.legalMoves(boardState).firstOrNull { it.uci.equals(replyUci, ignoreCase = true) }
+            if (replyMove != null) {
+                val isCap = boardState.pieceAt(replyMove.to) != null || replyMove.isEnPassant
+                val next = MoveGenerator.applyMoveUnchecked(boardState, replyMove)
+                val inCheck = MoveGenerator.isKingInCheck(next, next.sideToMove)
+                boardState = next
+                lastMove = replyMove
+                plyIndex++
+                onPlayMoveSfx(isCap, inCheck, false)
+            }
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("card_daily_puzzle"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.Extension, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text(activePuzzle.title.ifBlank { stringResource(R.string.daily_puzzle) }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Rated ${activePuzzle.rating} • ${if (solverColor == PieceColor.WHITE) "White" else "Black"} to move • ${activePuzzle.themes.take(2).joinToString(", ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (solved || alreadySolvedToday) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            text = "Solved",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier.fillMaxWidth().testTag("home_daily_puzzle_board"),
+                contentAlignment = Alignment.Center,
+            ) {
+                ChessBoardView(
+                    state = boardState,
+                    legalMoves = if (solved || waitingForOpponentReply) emptyList() else legalMoves,
+                    theme = boardTheme,
+                    modifier = Modifier.widthIn(max = 310.dp),
+                    flipped = solverColor == PieceColor.BLACK,
+                    interactive = !solved && !waitingForOpponentReply,
+                    allowBothSides = false,
+                    humanSide = solverColor,
+                    showCoordinates = settings.showCoordinates,
+                    showLegalMoves = settings.showLegalMoves,
+                    showLastMove = settings.showLastMove,
+                    autoQueen = true,
+                    pieceStyleId = settings.pieceStyleId,
+                    moveAnimation = settings.moveAnimation,
+                    reducedAnimations = settings.reducedAnimations,
+                    animationMode = settings.animationMode,
+                    animationSpeed = settings.animationSpeed,
+                    lastMove = lastMove,
+                    highlights = hintHighlight?.let { listOf(BoardHighlight(it, 0xCC10B981)) } ?: emptyList(),
+                    onMoveSelected = { move ->
+                        val expectedUci = activePuzzle.solutionUci.getOrNull(plyIndex) ?: return@ChessBoardView
+                        val nextAttempts = attempts + 1
+                        attempts = nextAttempts
+                        if (move.uci.equals(expectedUci, ignoreCase = true)) {
+                            wrongFlash = false
+                            hintHighlight = null
+                            val isCap = boardState.pieceAt(move.to) != null || move.isEnPassant
+                            val next = MoveGenerator.applyMoveUnchecked(boardState, move)
+                            val inCheck = MoveGenerator.isKingInCheck(next, next.sideToMove)
+                            boardState = next
+                            lastMove = move
+                            val nextPly = plyIndex + 1
+                            plyIndex = nextPly
+                            val isNowSolved = nextPly >= activePuzzle.solutionUci.size
+                            if (isNowSolved) {
+                                solved = true
+                                val elapsedSec = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(1L)
+                                onPuzzleAttempted(activePuzzle.puzzleDate.ifBlank { "daily" }, true, nextAttempts, elapsedSec)
+                            }
+                            onPlayMoveSfx(isCap, inCheck, isNowSolved)
+                        } else {
+                            wrongFlash = true
+                        }
+                    },
+                )
+            }
+
+            when {
+                solved -> Text(
+                    text = activePuzzle.explanation.ifBlank { "Brilliant! Daily puzzle solved in $attempts attempt(s)." },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                wrongFlash -> Text(
+                    text = "Not quite the sharpest move — try a forcing check or capture.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                showHintText && activePuzzle.hint.isNotBlank() -> Text(
+                    text = "Hint: ${activePuzzle.hint}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        showHintText = true
+                        val uci = activePuzzle.solutionUci.getOrNull(plyIndex)
+                        if (uci != null && uci.length >= 2) {
+                            hintHighlight = Square.fromAlgebraic(uci.substring(0, 2))
+                        }
+                    },
+                ) {
+                    Icon(Icons.Default.Lightbulb, contentDescription = "Hint", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Hint")
+                }
+                OutlinedButton(
+                    onClick = {
+                        boardState = initialBoard
+                        plyIndex = 0
+                        lastMove = null
+                        solved = false
+                        wrongFlash = false
+                        hintHighlight = null
+                        showHintText = false
+                    },
+                ) {
+                    Icon(Icons.Default.RestartAlt, contentDescription = "Reset", modifier = Modifier.size(16.dp))
+                }
+                OutlinedButton(onClick = onRefreshPuzzle) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh Daily Puzzle", modifier = Modifier.size(16.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                FilledTonalButton(onClick = onOpenFullTactics) {
+                    Text("All Puzzles")
                 }
             }
         }

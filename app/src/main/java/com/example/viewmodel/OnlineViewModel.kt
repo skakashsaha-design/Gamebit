@@ -9,9 +9,11 @@ import com.example.chess.Move
 import com.example.chess.MoveGenerator
 import com.example.chess.PieceColor
 import com.example.chess.TimeControl
+import com.example.data.local.PuzzlesAndLessonsCatalog
 import com.example.data.remote.AbuseReportDoc
 import com.example.data.remote.CloudStudyDoc
 import com.example.data.remote.ClubDoc
+import com.example.data.remote.DailyPuzzleDoc
 import com.example.data.remote.DirectMessageDoc
 import com.example.data.remote.ExternalBroadcastItem
 import com.example.data.remote.ExternalChessApis
@@ -108,6 +110,12 @@ class OnlineViewModel(
     private val _adminReports = MutableStateFlow<List<AbuseReportDoc>>(emptyList())
     val adminReports: StateFlow<List<AbuseReportDoc>> = _adminReports.asStateFlow()
 
+    private val _dailyPuzzleState = MutableStateFlow<UiState<DailyPuzzleDoc?>>(UiState.Loading)
+    val dailyPuzzleState: StateFlow<UiState<DailyPuzzleDoc?>> = _dailyPuzzleState.asStateFlow()
+
+    private val _dailyPuzzleSolvedToday = MutableStateFlow(false)
+    val dailyPuzzleSolvedToday: StateFlow<Boolean> = _dailyPuzzleSolvedToday.asStateFlow()
+
     val myProfile: StateFlow<UiState<PublicProfileDoc?>> = repo.observeMyProfile(currentUserId)
         .toUiState("profile")
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
@@ -162,6 +170,7 @@ class OnlineViewModel(
             repo.updatePresence("online")
             repo.fetchRatingHistory(currentUserId).onSuccess { _ratingHistory.value = it }
             _isAdmin.value = repo.checkIsAdmin()
+            refreshDailyPuzzle()
         }
     }
 
@@ -505,6 +514,74 @@ class OnlineViewModel(
             res.onSuccess { _externalPlayerSummary.value = it }
                 .onFailure { _statusMessage.value = it.localizedMessage }
         }
+    }
+
+    fun refreshDailyPuzzle(puzzleDate: String = defaultPuzzleDateKey()) {
+        viewModelScope.launch {
+            _dailyPuzzleState.value = UiState.Loading
+            val firestorePuzzle = repo.fetchDailyPuzzle(puzzleDate).getOrNull()
+            if (firestorePuzzle != null) {
+                _dailyPuzzleState.value = UiState.Success(firestorePuzzle)
+                return@launch
+            }
+            val lichessPuzzle = externalApis.fetchLichessDailyPuzzle().getOrNull()
+            if (lichessPuzzle != null) {
+                _dailyPuzzleState.value = UiState.Success(
+                    DailyPuzzleDoc(
+                        id = lichessPuzzle.id,
+                        puzzleDate = puzzleDate,
+                        title = lichessPuzzle.title,
+                        fen = lichessPuzzle.fen,
+                        solutionUci = lichessPuzzle.solutionUci,
+                        rating = lichessPuzzle.rating,
+                        themes = lichessPuzzle.themes,
+                        hint = lichessPuzzle.hint,
+                        explanation = lichessPuzzle.explanation,
+                    ),
+                )
+                return@launch
+            }
+            val fallbackList = PuzzlesAndLessonsCatalog.OFFLINE_PUZZLES
+            val daySeed = (System.currentTimeMillis() / 86_400_000L).toInt().coerceAtLeast(0)
+            val fallback = fallbackList[daySeed % fallbackList.size]
+            _dailyPuzzleState.value = UiState.Success(
+                DailyPuzzleDoc(
+                    id = fallback.id,
+                    puzzleDate = puzzleDate,
+                    title = fallback.title,
+                    fen = fallback.fen,
+                    solutionUci = fallback.solutionUci,
+                    rating = fallback.rating,
+                    themes = fallback.themes,
+                    hint = fallback.hint,
+                    explanation = fallback.explanation,
+                ),
+            )
+        }
+    }
+
+    fun submitDailyPuzzleResult(
+        puzzleDate: String = defaultPuzzleDateKey(),
+        solved: Boolean,
+        attempts: Int,
+        timeSpentSec: Long,
+    ) {
+        if (solved) {
+            _dailyPuzzleSolvedToday.value = true
+        }
+        viewModelScope.launch {
+            repo.recordDailyPuzzleSolve(
+                puzzleDate = puzzleDate,
+                solved = solved,
+                attempts = attempts,
+                timeSpentSec = timeSpentSec,
+            )
+        }
+    }
+
+    private fun defaultPuzzleDateKey(): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        return sdf.format(java.util.Date())
     }
 
     fun submitReport(targetUid: String, category: String, details: String) {

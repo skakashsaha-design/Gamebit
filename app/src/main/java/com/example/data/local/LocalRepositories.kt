@@ -8,8 +8,11 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.chess.EngineAddonProfile
+import com.example.chess.NnueWeightsProfile
 import com.example.chess.Glicko2RatingSystem
 import com.example.chess.GlickoRating
 import kotlinx.coroutines.flow.Flow
@@ -179,6 +182,13 @@ data class AppSettings(
     val puzzleBestStreak: Int = 0,
     val puzzleBestStorm: Int = 0,
     val favoriteTimeControls: List<String> = listOf("1+0", "3+2", "5+0", "10+0"),
+    val preferredEngineId: String = EngineAddonProfile.GAMEBIT_STANDARD.id,
+    val disabledEngineAddons: Set<String> = emptySet(),
+    val nnueAddonEnabled: Boolean = false,
+    val nnueAddonFileName: String = "",
+    val nnueAddonFilePath: String = "",
+    val nnueAddonSizeBytes: Long = 0L,
+    val nnueAddonInfo: String = "",
 )
 
 class SettingsRepository(private val context: Context) {
@@ -261,6 +271,13 @@ class SettingsRepository(private val context: Context) {
         val STATS_RAPID = stringPreferencesKey("stats_rapid")
         val STATS_CLASSICAL = stringPreferencesKey("stats_classical")
         val STATS_PUZZLE = stringPreferencesKey("stats_puzzle")
+        val PREFERRED_ENGINE_ID = stringPreferencesKey("preferred_engine_id")
+        val DISABLED_ENGINE_ADDONS = stringPreferencesKey("disabled_engine_addons")
+        val NNUE_ENABLED = booleanPreferencesKey("nnue_enabled")
+        val NNUE_FILE_NAME = stringPreferencesKey("nnue_file_name")
+        val NNUE_FILE_PATH = stringPreferencesKey("nnue_file_path")
+        val NNUE_SIZE_BYTES = longPreferencesKey("nnue_size_bytes")
+        val NNUE_INFO = stringPreferencesKey("nnue_info")
     }
 
     val isDeviceLowRam: Boolean by lazy {
@@ -373,6 +390,19 @@ class SettingsRepository(private val context: Context) {
             localPuzzleStats = puzzleStats,
             puzzleBestStreak = prefs[Keys.BEST_STREAK] ?: 0,
             puzzleBestStorm = prefs[Keys.BEST_STORM] ?: 0,
+            preferredEngineId = run {
+                val disabled = prefs[Keys.DISABLED_ENGINE_ADDONS]?.split(',')?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+                val raw = prefs[Keys.PREFERRED_ENGINE_ID] ?: EngineAddonProfile.GAMEBIT_STANDARD.id
+                if (raw in disabled && raw != EngineAddonProfile.GAMEBIT_STANDARD.id) {
+                    EngineAddonProfile.GAMEBIT_STANDARD.id
+                } else raw
+            },
+            disabledEngineAddons = prefs[Keys.DISABLED_ENGINE_ADDONS]?.split(',')?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
+            nnueAddonEnabled = prefs[Keys.NNUE_ENABLED] ?: false,
+            nnueAddonFileName = prefs[Keys.NNUE_FILE_NAME] ?: "",
+            nnueAddonFilePath = prefs[Keys.NNUE_FILE_PATH] ?: "",
+            nnueAddonSizeBytes = prefs[Keys.NNUE_SIZE_BYTES] ?: 0L,
+            nnueAddonInfo = prefs[Keys.NNUE_INFO] ?: "",
         )
     }
 
@@ -495,6 +525,56 @@ class SettingsRepository(private val context: Context) {
     suspend fun setAllowBoardArrows(v: Boolean) = update { it[Keys.BOARD_ARROWS] = v }
     suspend fun setEngineDepth(v: Int) = update { it[Keys.ENGINE_DEPTH] = v.coerceIn(1, 5) }
     suspend fun setEngineMultiPv(v: Int) = update { it[Keys.ENGINE_MULTIPV] = v.coerceIn(1, 3) }
+    suspend fun setEngineThreads(v: Int) = update { it[Keys.ENGINE_THREADS] = v.coerceIn(1, 4) }
+    suspend fun setEngineHashMb(v: Int) = update { it[Keys.ENGINE_HASH_MB] = v.coerceIn(4, 64) }
+    suspend fun setPreferredEngineId(id: String) = update { prefs ->
+        val validId = EngineAddonProfile.fromId(id).id
+        prefs[Keys.PREFERRED_ENGINE_ID] = validId
+        val disabled = prefs[Keys.DISABLED_ENGINE_ADDONS]?.split(',')?.filter { it.isNotBlank() }?.toMutableSet() ?: mutableSetOf()
+        disabled.remove(validId)
+        prefs[Keys.DISABLED_ENGINE_ADDONS] = disabled.joinToString(",")
+    }
+    suspend fun setEngineAddonEnabled(id: String, enabled: Boolean) = update { prefs ->
+        if (id == EngineAddonProfile.GAMEBIT_STANDARD.id) return@update
+        val disabled = prefs[Keys.DISABLED_ENGINE_ADDONS]?.split(',')?.filter { it.isNotBlank() }?.toMutableSet() ?: mutableSetOf()
+        if (enabled) disabled.remove(id) else disabled.add(id)
+        prefs[Keys.DISABLED_ENGINE_ADDONS] = disabled.joinToString(",")
+        if (!enabled && prefs[Keys.PREFERRED_ENGINE_ID] == id) {
+            prefs[Keys.PREFERRED_ENGINE_ID] = EngineAddonProfile.GAMEBIT_STANDARD.id
+        }
+    }
+    suspend fun setNnueAddonEnabled(v: Boolean) = update { it[Keys.NNUE_ENABLED] = v }
+    suspend fun setNnueAddonProfile(profile: NnueWeightsProfile) = update {
+        it[Keys.NNUE_ENABLED] = true
+        it[Keys.NNUE_FILE_NAME] = profile.fileName
+        it[Keys.NNUE_FILE_PATH] = profile.internalPath
+        it[Keys.NNUE_SIZE_BYTES] = profile.sizeBytes
+        it[Keys.NNUE_INFO] = profile.formatInfo
+    }
+    suspend fun clearNnueAddon() = update {
+        it[Keys.NNUE_ENABLED] = false
+        it[Keys.NNUE_FILE_NAME] = ""
+        it[Keys.NNUE_FILE_PATH] = ""
+        it[Keys.NNUE_SIZE_BYTES] = 0L
+        it[Keys.NNUE_INFO] = ""
+    }
+    suspend fun resetBoardAndPieceCustomization() = update {
+        it[Keys.BOARD_THEME] = "emerald_slate"
+        it[Keys.PIECE_STYLE] = "classic"
+        it[Keys.SHOW_COORDS] = true
+        it[Keys.SHOW_LEGAL] = true
+        it[Keys.SHOW_LAST_MOVE] = true
+        it[Keys.MOVE_FEEDBACK] = true
+        it[Keys.SOUND] = true
+        it[Keys.SFX_MOVE] = true
+        it[Keys.SFX_CAPTURE] = true
+        it[Keys.SFX_CHECK] = true
+        it[Keys.SFX_MATE] = true
+        it[Keys.SFX_PROMO] = true
+        it[Keys.ANIMATION_MODE] = if (isDeviceLowRam) AnimationMode.REDUCED.name else AnimationMode.FULL.name
+        it[Keys.MOVE_ANIMATION] = true
+        it[Keys.REDUCED_ANIMATIONS] = isDeviceLowRam
+    }
     suspend fun setOpeningRecognitionFlag(flag: String, enabled: Boolean) = update {
         when (flag) {
             "book" -> it[Keys.OPENING_BOOK] = enabled
@@ -612,6 +692,9 @@ class LocalChessRepository(
     private val mediaDao: MediaAndNewsDao? = null,
 ) {
     fun observeGames(limit: Int = 100): Flow<List<LocalGameEntity>> = dao.observeRecentGames(limit)
+    fun observeOfflineGames(limit: Int = 100): Flow<List<LocalGameEntity>> = dao.observeOfflineGames(limit)
+    fun observeGamesByOutcome(outcome: String, limit: Int = 100): Flow<List<LocalGameEntity>> = dao.observeGamesByOutcome(outcome, limit)
+    fun observeMovesForGame(gameId: String): Flow<List<LocalGameMoveEntity>> = dao.observeMovesForGame(gameId)
     fun observeStudies(): Flow<List<LocalStudyEntity>> = dao.observeStudies()
     fun observeCollections(): Flow<List<CollectionEntity>> = dao.observeCollections()
     fun observePuzzleAttempts(): Flow<List<PuzzleAttemptEntity>> = dao.observePuzzleAttempts()
@@ -701,6 +784,13 @@ class LocalChessRepository(
     }
 
     suspend fun saveGame(game: LocalGameEntity) = dao.upsertGame(game)
+    suspend fun saveGameWithMoves(game: LocalGameEntity, moves: List<LocalGameMoveEntity>) {
+        dao.upsertGame(game)
+        dao.deleteMovesForGame(game.id)
+        if (moves.isNotEmpty()) {
+            dao.insertGameMoves(moves)
+        }
+    }
     suspend fun getGame(id: String): LocalGameEntity? = dao.getGameById(id)
     suspend fun deleteGame(id: String) = dao.deleteGame(id)
     suspend fun saveStudy(study: LocalStudyEntity) = dao.upsertStudy(study)

@@ -164,10 +164,20 @@ interface LocalChessEngine {
  */
 class KotlinChessEngineAdapter(
     private val lowMemoryMode: Boolean = false,
+    private val engineAddonId: String = EngineAddonProfile.GAMEBIT_STANDARD.id,
+    private val nnueWeights: NnueWeightsProfile? = null,
+    private val threads: Int = 1,
+    private val hashMb: Int = if (lowMemoryMode) 8 else 16,
 ) : LocalChessEngine {
-    private val searchEngine = ChessEngine(lowMemoryMode = lowMemoryMode)
+    private val searchEngine = ChessEngine(
+        lowMemoryMode = lowMemoryMode,
+        engineAddonId = engineAddonId,
+        nnueWeights = nnueWeights,
+        threads = threads,
+        hashMb = hashMb,
+    )
 
-    override val engineName: String = "ChessHub Kotlin Chess Engine 2.0"
+    override val engineName: String = searchEngine.engineName
 
     override fun legalMoves(state: ChessBoardState): List<Move> =
         MoveGenerator.legalMoves(state)

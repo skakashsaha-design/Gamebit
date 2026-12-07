@@ -285,6 +285,35 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reporterUid", "targetUid", "category", "details", "status", "createdAt", "updatedAt"]
+    },
+    "DailyPuzzle": {
+      "title": "DailyPuzzle",
+      "description": "Curated daily chess puzzle document stored by ISO date key.",
+      "type": "object",
+      "properties": {
+        "puzzleDate": { "type": "string" },
+        "title": { "type": "string" },
+        "fen": { "type": "string" },
+        "solutionUci": { "type": "array", "items": { "type": "string" } },
+        "rating": { "type": "integer" },
+        "themes": { "type": "array", "items": { "type": "string" } },
+        "hint": { "type": "string" },
+        "explanation": { "type": "string" }
+      },
+      "required": ["puzzleDate", "title", "fen", "solutionUci", "rating"]
+    },
+    "DailyPuzzleSolve": {
+      "title": "DailyPuzzleSolve",
+      "description": "Per-user daily puzzle completion record.",
+      "type": "object",
+      "properties": {
+        "puzzleDate": { "type": "string" },
+        "solved": { "type": "boolean" },
+        "attempts": { "type": "integer" },
+        "timeSpentSec": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["puzzleDate", "solved", "attempts", "timeSpentSec", "updatedAt"]
     }
   },
   "firestore": {
@@ -303,6 +332,8 @@
     "/teams/{teamId}": { "schema": "Team", "description": "Public chess teams." },
     "/tournaments/{tournamentId}": { "schema": "Tournament", "description": "Arena, Swiss, and Simul tournaments." },
     "/tournaments/{tournamentId}/entries/{entryId}": { "schema": "TournamentEntry", "description": "Tournament leaderboard entries." },
-    "/abuse_reports/{reportId}": { "schema": "AbuseReport", "description": "Moderation and fair-play reports." }
+    "/abuse_reports/{reportId}": { "schema": "AbuseReport", "description": "Moderation and fair-play reports." },
+    "/daily_puzzles/{puzzleDate}": { "schema": "DailyPuzzle", "description": "Daily curated chess puzzles keyed by YYYY-MM-DD." },
+    "/users/{userId}/daily_puzzle_solves/{puzzleDate}": { "schema": "DailyPuzzleSolve", "description": "Owner-only daily puzzle completion records." }
   }
 }

@@ -14,16 +14,20 @@ import com.example.chess.ChessVariant
 import com.example.chess.ClockType
 import com.example.chess.EndgameClassification
 import com.example.chess.EndgameClassifier
+import com.example.chess.EngineAddonProfile
 import com.example.chess.GambitMatch
 import com.example.chess.GameReviewReport
 import com.example.chess.GameStatus
 import com.example.chess.KotlinChessEngineAdapter
+import com.example.chess.KotlinChessSearchEngine
 import com.example.chess.LocalChessEngine
 import com.example.chess.Move
 import com.example.chess.MoveGenerator
 import com.example.chess.MoveNode
 import com.example.chess.MoveQuality
 import com.example.chess.MoveValidationResult
+import com.example.chess.NnueAddonManager
+import com.example.chess.NnueWeightsProfile
 import com.example.chess.OpeningBook
 import com.example.chess.OpeningMatch
 import com.example.chess.PgnParser
@@ -31,9 +35,11 @@ import com.example.chess.PieceColor
 import com.example.chess.PieceType
 import com.example.chess.ReviewedMove
 import com.example.chess.TimeControl
+import kotlinx.coroutines.Dispatchers
 import com.example.data.local.AppSettings
 import com.example.data.local.LocalChessRepository
 import com.example.data.local.LocalGameEntity
+import com.example.data.local.LocalGameMoveEntity
 import com.example.data.local.SettingsRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -117,10 +123,14 @@ class LocalGameViewModel(
     private val soundManager: SoundAndHapticsManager,
     private val voiceCoach: VoiceCoachManager? = null,
     private val settingsRepo: SettingsRepository? = null,
-    private val engineFactory: (lowMemoryMode: Boolean) -> LocalChessEngine = { lowMem ->
-        KotlinChessEngineAdapter(lowMemoryMode = lowMem)
-    },
+    private val engineFactory: (lowMemoryMode: Boolean) -> LocalChessEngine = DEFAULT_ENGINE_FACTORY,
 ) : ViewModel() {
+    companion object {
+        private val DEFAULT_ENGINE_FACTORY: (Boolean) -> LocalChessEngine = { lowMem ->
+            KotlinChessEngineAdapter(lowMemoryMode = lowMem)
+        }
+    }
+
     private val _uiState = MutableStateFlow(LocalGameUiState())
     val uiState: StateFlow<LocalGameUiState> = _uiState.asStateFlow()
 
@@ -130,6 +140,8 @@ class LocalGameViewModel(
     private var clockJob: Job? = null
     private var botJob: Job? = null
     private var currentSettings = AppSettings()
+    private var cachedNnueKey: Triple<Boolean, String, String>? = null
+    private var cachedNnueProfile: NnueWeightsProfile? = null
 
     init {
         startNewGame(
@@ -143,7 +155,45 @@ class LocalGameViewModel(
 
     fun updateSettings(settings: AppSettings) {
         currentSettings = settings
+        val key = Triple(settings.nnueAddonEnabled, settings.nnueAddonFilePath, settings.nnueAddonInfo)
+        if (key != cachedNnueKey) {
+            cachedNnueKey = key
+            if (settings.nnueAddonEnabled && settings.nnueAddonFilePath.isNotBlank()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    cachedNnueProfile = NnueAddonManager.loadInstalledProfile(
+                        internalPath = settings.nnueAddonFilePath,
+                        fileName = settings.nnueAddonFileName,
+                    )
+                }
+            } else {
+                cachedNnueProfile = null
+            }
+        }
     }
+
+    private fun activeNnueWeights(): NnueWeightsProfile? =
+        if (currentSettings.nnueAddonEnabled) cachedNnueProfile else null
+
+    private fun resolveLocalEngine(): LocalChessEngine =
+        if (engineFactory === DEFAULT_ENGINE_FACTORY) {
+            KotlinChessEngineAdapter(
+                lowMemoryMode = currentSettings.lowMemoryMode,
+                engineAddonId = currentSettings.preferredEngineId,
+                nnueWeights = activeNnueWeights(),
+                threads = currentSettings.engineThreads,
+                hashMb = currentSettings.engineHashMb,
+            )
+        } else {
+            engineFactory(currentSettings.lowMemoryMode)
+        }
+
+    private fun resolveSearchEngine(): KotlinChessSearchEngine = ChessEngine(
+        lowMemoryMode = currentSettings.lowMemoryMode,
+        engineAddonId = currentSettings.preferredEngineId,
+        nnueWeights = activeNnueWeights(),
+        threads = currentSettings.engineThreads,
+        hashMb = currentSettings.engineHashMb,
+    )
 
     fun startNewGame(
         mode: PlayMode,
@@ -174,7 +224,7 @@ class LocalGameViewModel(
         val startDialogue = if (mode != PlayMode.PASS_AND_PLAY) bot.dialogueFor("start", 0) else ""
         val endgame = if (currentSettings.endgameRecognitionEnabled) EndgameClassifier.classify(initial) else null
 
-        val engine = engineFactory(currentSettings.lowMemoryMode)
+        val engine = resolveLocalEngine()
         _uiState.value = LocalGameUiState(
             gameId = UUID.randomUUID().toString(),
             mode = mode,
@@ -233,7 +283,7 @@ class LocalGameViewModel(
     }
 
     fun isMoveValid(move: Move): Boolean =
-        engineFactory(currentSettings.lowMemoryMode).isMoveLegal(_uiState.value.boardState, move)
+        resolveLocalEngine().isMoveLegal(_uiState.value.boardState, move)
 
     fun toggleBotVsBotPause() {
         val curr = _uiState.value
@@ -277,7 +327,7 @@ class LocalGameViewModel(
 
         val mainNodes = parsed.rootNode.mainLine()
         val initial = parsed.rootNode.state
-        val engine = engineFactory(currentSettings.lowMemoryMode)
+        val engine = resolveLocalEngine()
 
         rootNode = parsed.rootNode
         currentNode = if (mainNodes.isEmpty()) parsed.rootNode else mainNodes.last()
@@ -413,7 +463,7 @@ class LocalGameViewModel(
             val k = st.positionKey()
             positionCounts[k] = (positionCounts[k] ?: 0) + 1
         }
-        val engine = engineFactory(currentSettings.lowMemoryMode)
+        val engine = resolveLocalEngine()
         _uiState.update {
             it.copy(
                 boardState = restored,
@@ -439,7 +489,7 @@ class LocalGameViewModel(
         val curr = _uiState.value
         if (curr.gameStatus.isTerminal || curr.isBotThinking) return
         viewModelScope.launch {
-            val engine = engineFactory(currentSettings.lowMemoryMode)
+            val engine = resolveLocalEngine()
             val hintDifficulty = when {
                 currentSettings.engineDepth >= 4 -> AiDifficulty.EXPERT
                 currentSettings.engineDepth == 3 -> AiDifficulty.HARD
@@ -456,7 +506,7 @@ class LocalGameViewModel(
     private fun executeMove(move: Move, fromBot: Boolean = false) {
         val curr = _uiState.value
         if (curr.gameStatus.isTerminal) return
-        val engine = engineFactory(currentSettings.lowMemoryMode)
+        val engine = resolveLocalEngine()
         val validation = engine.validateMove(curr.boardState, move, positionCounts)
         if (validation !is MoveValidationResult.Valid) {
             soundManager.play(ChessSoundType.ERROR, currentSettings)
@@ -569,7 +619,7 @@ class LocalGameViewModel(
 
         if (currentSettings.moveFeedbackEnabled && !fromBot && !status.isTerminal) {
             viewModelScope.launch {
-                val reviewed = ChessEngine(currentSettings.lowMemoryMode).evaluateSingleMove(
+                val reviewed = resolveSearchEngine().evaluateSingleMove(
                     stateBefore = stateBefore,
                     move = validMove,
                     historyUciBefore = historyBefore,
@@ -636,7 +686,7 @@ class LocalGameViewModel(
                 curr.bot
             }
             _uiState.update { it.copy(isBotThinking = true) }
-            val engine = engineFactory(currentSettings.lowMemoryMode)
+            val engine = resolveLocalEngine()
             val chosen = engine.chooseBotMove(
                 state = curr.boardState,
                 bot = activeBot,
@@ -760,6 +810,24 @@ class LocalGameViewModel(
             else -> "1/2-1/2"
         }
         val gameIdSnapshot = curr.gameId
+        val finishedAtMs = System.currentTimeMillis()
+        val movesUciStr = curr.moveHistoryMoves.joinToString(" ") { it.uci }
+        val moveEntities = buildList {
+            var replayBoard = rootNode.state
+            curr.moveHistoryMoves.forEachIndexed { idx, mv ->
+                replayBoard = MoveGenerator.applyMoveUnchecked(replayBoard, mv)
+                add(
+                    LocalGameMoveEntity(
+                        gameId = curr.gameId,
+                        ply = idx + 1,
+                        san = curr.moveHistorySan.getOrElse(idx) { mv.uci },
+                        uci = mv.uci,
+                        fenAfter = replayBoard.toFen(),
+                        timestampMs = finishedAtMs,
+                    ),
+                )
+            }
+        }
         val entity = LocalGameEntity(
             id = curr.gameId,
             whiteName = when (curr.mode) {
@@ -788,6 +856,9 @@ class LocalGameViewModel(
             initialFen = rootNode.state.toFen(),
             finalFen = curr.boardState.toFen(),
             pgn = exportCurrentPgn(),
+            movesUci = movesUciStr,
+            moveCount = curr.moveHistoryMoves.size,
+            endedAt = finishedAtMs,
         )
         _uiState.update { it.copy(isGeneratingSummary = curr.gameStatus.isTerminal && curr.postGameSummary == null) }
         viewModelScope.launch {
@@ -815,18 +886,19 @@ class LocalGameViewModel(
             }
 
             val report = curr.postGameSummary ?: if (curr.gameStatus.isTerminal) {
-                ChessEngine(currentSettings.lowMemoryMode).reviewGame(
+                resolveSearchEngine().reviewGame(
                     initialState = rootNode.state,
                     moves = curr.moveHistoryMoves,
                     useOpeningBook = currentSettings.openingBookEnabled,
                 )
             } else null
 
-            localRepo.saveGame(
-                entity.copy(
+            localRepo.saveGameWithMoves(
+                game = entity.copy(
                     whiteAccuracy = report?.whiteAccuracy,
                     blackAccuracy = report?.blackAccuracy,
                 ),
+                moves = moveEntities,
             )
             _uiState.update { latest ->
                 if (latest.gameId != gameIdSnapshot) latest

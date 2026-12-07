@@ -426,5 +426,90 @@ class ExternalChessApis {
                 entries.take(20)
             }
     }
+
+    suspend fun measureNetworkPing(customServerUrl: String? = null): NetworkPingReport = withContext(Dispatchers.IO) {
+        val targets = buildList {
+            add("Firebase & Cloud" to "https://www.gstatic.com/generate_204")
+            add("Lichess API" to "https://lichess.org/api/tv/channels")
+            val custom = customServerUrl?.trim()?.trimEnd('/').orEmpty()
+            if (custom.startsWith("http://") || custom.startsWith("https://")) {
+                add("Custom ChessHub Server" to "$custom/health")
+            }
+        }
+        val pingClient = client.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+
+        val results = targets.map { (name, url) ->
+            val startNs = System.nanoTime()
+            runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Gamebit-Android/2.0 Ping")
+                    .get()
+                    .build()
+                pingClient.newCall(req).execute().use { resp ->
+                    val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                    val ok = resp.isSuccessful || resp.code in 200..399
+                    PingEndpointResult(
+                        label = name,
+                        url = url,
+                        latencyMs = if (ok) elapsedMs else null,
+                        reachable = ok,
+                        statusNote = if (ok) "HTTP ${resp.code}" else "HTTP ${resp.code}",
+                    )
+                }
+            }.getOrElse { err ->
+                PingEndpointResult(
+                    label = name,
+                    url = url,
+                    latencyMs = null,
+                    reachable = false,
+                    statusNote = err.javaClass.simpleName,
+                )
+            }
+        }
+
+        val reachableLatencies = results.mapNotNull { it.latencyMs }
+        val avgMs = if (reachableLatencies.isNotEmpty()) reachableLatencies.average().toLong() else null
+        val quality = when {
+            avgMs == null -> PingQuality.OFFLINE
+            avgMs < 80L -> PingQuality.EXCELLENT
+            avgMs < 180L -> PingQuality.GOOD
+            avgMs < 350L -> PingQuality.FAIR
+            else -> PingQuality.POOR
+        }
+        NetworkPingReport(
+            measuredAtMs = System.currentTimeMillis(),
+            averageLatencyMs = avgMs,
+            quality = quality,
+            endpoints = results,
+        )
+    }
 }
+
+enum class PingQuality(val label: String) {
+    EXCELLENT("Excellent"),
+    GOOD("Good"),
+    FAIR("Fair"),
+    POOR("High Latency"),
+    OFFLINE("Offline / Unreachable"),
+}
+
+data class PingEndpointResult(
+    val label: String,
+    val url: String,
+    val latencyMs: Long?,
+    val reachable: Boolean,
+    val statusNote: String,
+)
+
+data class NetworkPingReport(
+    val measuredAtMs: Long,
+    val averageLatencyMs: Long?,
+    val quality: PingQuality,
+    val endpoints: List<PingEndpointResult>,
+)
+
 

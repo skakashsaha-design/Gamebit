@@ -164,6 +164,120 @@ private fun buildSlideTransition(
     return null
 }
 
+/**
+ * Reusable 64-square (8x8) chessboard composable supporting piece selection, legal-move highlights,
+ * drag-and-drop moves, promotions, premoves, and board annotations.
+ */
+@Composable
+fun ChessBoard(
+    state: ChessBoardState,
+    onMoveSelected: (Move) -> Unit,
+    modifier: Modifier = Modifier,
+    legalMoves: List<Move> = remember(state) { MoveGenerator.legalMoves(state) },
+    theme: BoardThemeColors = com.example.ui.theme.ChessBoardThemes.first(),
+    flipped: Boolean = false,
+    interactive: Boolean = true,
+    allowBothSides: Boolean = true,
+    humanSide: PieceColor = PieceColor.WHITE,
+    showCoordinates: Boolean = true,
+    showLegalMoves: Boolean = true,
+    showLastMove: Boolean = true,
+    autoQueen: Boolean = false,
+    pieceStyleId: String = "classic",
+    moveAnimation: Boolean = true,
+    reducedAnimations: Boolean = false,
+    animationMode: AnimationMode = AnimationMode.FULL,
+    animationSpeed: Float = 1.0f,
+    lastMove: Move? = null,
+    premoveQueue: List<Move> = emptyList(),
+    arrows: List<BoardArrow> = emptyList(),
+    highlights: List<BoardHighlight> = emptyList(),
+    onPremoveQueued: (Move) -> Unit = {},
+) {
+    ChessBoardView(
+        state = state,
+        legalMoves = legalMoves,
+        theme = theme,
+        modifier = modifier,
+        flipped = flipped,
+        interactive = interactive,
+        allowBothSides = allowBothSides,
+        humanSide = humanSide,
+        showCoordinates = showCoordinates,
+        showLegalMoves = showLegalMoves,
+        showLastMove = showLastMove,
+        autoQueen = autoQueen,
+        pieceStyleId = pieceStyleId,
+        moveAnimation = moveAnimation,
+        reducedAnimations = reducedAnimations,
+        animationMode = animationMode,
+        animationSpeed = animationSpeed,
+        lastMove = lastMove,
+        premoveQueue = premoveQueue,
+        arrows = arrows,
+        highlights = highlights,
+        onMoveSelected = onMoveSelected,
+        onPremoveQueued = onPremoveQueued,
+    )
+}
+
+/**
+ * Reusable 64-square (8x8) chessboard composable supporting piece selection, legal-move highlights,
+ * drag-and-drop moves, promotions, premoves, and board annotations.
+ */
+@Composable
+fun ChessBoard(
+    state: ChessBoardState,
+    onMoveSelected: (Move) -> Unit,
+    modifier: Modifier = Modifier,
+    legalMoves: List<Move> = remember(state) { MoveGenerator.legalMoves(state) },
+    theme: BoardThemeColors = com.example.ui.theme.ChessBoardThemes.first(),
+    flipped: Boolean = false,
+    interactive: Boolean = true,
+    allowBothSides: Boolean = true,
+    humanSide: PieceColor = PieceColor.WHITE,
+    showCoordinates: Boolean = true,
+    showLegalMoves: Boolean = true,
+    showLastMove: Boolean = true,
+    autoQueen: Boolean = false,
+    pieceStyleId: String = "classic",
+    moveAnimation: Boolean = true,
+    reducedAnimations: Boolean = false,
+    animationMode: AnimationMode = AnimationMode.FULL,
+    animationSpeed: Float = 1.0f,
+    lastMove: Move? = null,
+    premoveQueue: List<Move> = emptyList(),
+    arrows: List<BoardArrow> = emptyList(),
+    highlights: List<BoardHighlight> = emptyList(),
+    onPremoveQueued: (Move) -> Unit = {},
+) {
+    ChessBoardView(
+        state = state,
+        legalMoves = legalMoves,
+        theme = theme,
+        modifier = modifier,
+        flipped = flipped,
+        interactive = interactive,
+        allowBothSides = allowBothSides,
+        humanSide = humanSide,
+        showCoordinates = showCoordinates,
+        showLegalMoves = showLegalMoves,
+        showLastMove = showLastMove,
+        autoQueen = autoQueen,
+        pieceStyleId = pieceStyleId,
+        moveAnimation = moveAnimation,
+        reducedAnimations = reducedAnimations,
+        animationMode = animationMode,
+        animationSpeed = animationSpeed,
+        lastMove = lastMove,
+        premoveQueue = premoveQueue,
+        arrows = arrows,
+        highlights = highlights,
+        onMoveSelected = onMoveSelected,
+        onPremoveQueued = onPremoveQueued,
+    )
+}
+
 @Composable
 fun ChessBoardView(
     state: ChessBoardState,
@@ -888,6 +1002,12 @@ fun DrawScope.drawChessPiece(
         else Triple(Color(0xFF050505), Color(0xFFFFFFFF), Color(0xFFFFFFFF))
         "3d" -> if (isWhite) Triple(Color(0xFFFFFCF5), Color(0xFF0F172A), Color(0xFFD97706))
         else Triple(Color(0xFF171E29), Color(0xFFE2E8F0), Color(0xFF38BDF8))
+        "gothic" -> if (isWhite) Triple(Color(0xFFE2E8F0), Color(0xFF0F172A), Color(0xFFDC2626))
+        else Triple(Color(0xFF111827), Color(0xFFF1F5F9), Color(0xFFEF4444))
+        "neon_cyber" -> if (isWhite) Triple(Color(0xFFE0F7FA), Color(0xFF0891B2), Color(0xFF06B6D4))
+        else Triple(Color(0xFF1E1035), Color(0xFFE879F9), Color(0xFFC084FC))
+        "royal_marble" -> if (isWhite) Triple(Color(0xFFFAF3E0), Color(0xFF1F2937), Color(0xFFD97706))
+        else Triple(Color(0xFF23252C), Color(0xFFFDE68A), Color(0xFFF59E0B))
         else -> if (isWhite) Triple(Color(0xFFFDFBF7), Color(0xFF1E293B), Color(0xFF334155))
         else Triple(Color(0xFF1A1F26), Color(0xFFE2E8F0), Color(0xFF94A3B8))
     }
@@ -898,10 +1018,11 @@ fun DrawScope.drawChessPiece(
 
     val swMult = when (pieceStyleId) {
         "high_contrast", "minimal" -> 0.062f
+        "gothic", "neon_cyber" -> 0.054f
         else -> 0.045f
     }
     val sw = (cellSize * swMult).coerceAtLeast(1.4f)
-    val shadowOffset = if (pieceStyleId == "3d") cellSize * 0.055f else 0f
+    val shadowOffset = if (pieceStyleId == "3d" || pieceStyleId == "royal_marble") cellSize * 0.055f else 0f
 
     fun drawPass(tl: Offset, passFill: Color, passStroke: Color, passDetail: Color, strokeOnly: Boolean = false) {
         fun pt(nx: Float, ny: Float) = Offset(tl.x + nx * cellSize, tl.y + ny * cellSize)

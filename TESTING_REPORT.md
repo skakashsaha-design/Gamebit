@@ -1,46 +1,32 @@
-# ChessHub Testing & Build Verification Report
+# Gamebit Testing & Build Verification Report
 
 ## 1. Automated JVM & Robolectric Test Execution
 Command executed:
 ```bash
-gradle :app:testDebugUnitTest --no-daemon --stacktrace
+JAVA_TOOL_OPTIONS="-Duser.home=/home/appuser" gradle :app:testDebugUnitTest --no-daemon
 ```
-Result: **`BUILD SUCCESSFUL`** (exit code `0`)
+Result: **`BUILD SUCCESSFUL`** (15 test suites, 59 tests total, 0 failures, 0 errors, 0 skipped).
 
-| Test Suite | Tests Run | Passed | Failed | Skipped | Scope Verified |
-|---|---|---|---|---|---|
-| `ChessPuzzleDaoAndMigrationTest` | 3 | 3 | 0 | 0 | Room `ChessPuzzleDao` (seeding, difficulty range, theme filter, checkmate filter, bookmark toggle, solve/attempt counters, delete), `MediaAndNewsDao` (music tracks & news cache), **`MIGRATION_1_2`** preserving v1 `custom_puzzles` across full 6-table -> 9-table schema upgrade (Robolectric `4.16.1`, SDK `36`, JDK `21`) |
-| `ChessRulesAndEngineTest` | 11 | 11 | 0 | 0 | Standard + all 8 variant rules, castling/en passant/underpromotion, Fool's Mate & stalemate, Chess960 Scharnagl indices, PGN RAV variations/comments, OpeningBook & all 12 gambits, Glicko-2 math, all offline puzzles, **all 20 checkmate patterns ending in legal checkmate**, all 7 opening drills, all lessons & endgames, `EndgameClassifier`, `MistakeAnalyzer`, `ChessEngine` mate-in-1 & `reviewGame`, `UciChessEngine` commands |
-| `EndgameCoachUnitTest` | 3 | 3 | 0 | 0 | `EndgameCoach` weak-point detection (passive king, isolated pawns, rook blocking passed pawn), stalemate blunder detection, and `analyzePosition` across all 8 catalog endgames |
-| `EndgameTrainerAndAnimationUiTest` | 1 | 1 | 0 | 0 | Robolectric Compose UI test verifying `Learn -> Endgames` interactive board, `Coach Explain` Breakdown (`Mistake & Move Check`, `Weak Points`, `Advantage`, `Tips`), `Slide Anim` toggle, and `Best Arrow` toggle |
-| `EndgameTrainingViewModelTest` | 1 | 1 | 0 | 0 | `TrainingViewModel` Endgame Trainer move submission, history, undo, best-move arrow toggle, and coach toggle |
-| `ExampleRobolectricTest` | 2 | 2 | 0 | 0 | `R.string.app_name == "ChessHub"`, Compose UI offline flow navigation (`Home -> Play -> Learn -> Analyze` with visible `chess_board`) (Robolectric `4.16.1`, SDK `36`, JDK `21`) |
-| `ExampleUnitTest` | 1 | 1 | 0 | 0 | Basic JVM sanity |
-| `LocalChessEngineTest` | 3 | 3 | 0 | 0 | `LocalChessEngine` legal/illegal move validation, UCI parsing, promotion resolution, checkmate terminal detection, and all 6 `AiDifficulty` tiers |
-| `LocalGameHistoryAndPgnTest` | 2 | 2 | 0 | 0 | `LocalGameViewModel` non-destructive back/forth move history navigation (`jumpToPly`, `stepFirstMove`, `stepPreviousMove`, `stepNextMove`, `stepLatestMove`) and PGN import/export (Robolectric `4.16.1`, SDK `36`, JDK `21`) |
-| `OnlineBackendAndAchievementsTest` | 4 | 4 | 0 | 0 | WebSocket URL normalization & event parsing, `HttpAuthRepository` session/error parsing, `OnlineViewModel` server-authoritative move submission & rating delta handling, real activity-based achievement calculation |
-| **Total** | **31** | **31** | **0** | **0** | **100% Pass Rate (0 Failures, 0 Errors, 0 Skipped)** |
-
----
-
-## 2. Static Analysis & Android Lint
-Command executed: `gradle :app:lintDebug --no-daemon --stacktrace`
-- **Errors**: `0`
-- **Warnings**: `64` (non-blocking dependency/SDK advisory warnings)
-- Reports generated: `app/build/reports/lint-results-debug.html`, `app/build/reports/lint-results-debug.xml`
+| Test Suite | Tests | Passed | Scope Verified |
+|---|---:|---:|---|
+| `AnalysisViewModelAndProfileTest` | 3 | 3 | `AnalysisViewModel` flows, `ChessEngineInterface`, and profile hierarchy (`PFP > Username > First Name > Last Name > Bio > Fair > Country > Stats > Friends > Award > Achievement > Games`) |
+| `ChessEngineServiceTest` | 3 | 3 | Bound Android `ChessEngineService` background evaluation lifecycle and non-blocking search |
+| `ChessPuzzleDaoAndMigrationTest` | 4 | 4 | `ChessPuzzleDao`, `MediaAndNewsDao`, `MIGRATION_1_2`, `MIGRATION_2_3`, and Room v3 `local_games`/`local_game_moves` persistence |
+| `ChessRulesAndEngineTest` | 11 | 11 | Standard + 8 variant rules, castling/en passant/underpromotion, Chess960, PGN RAV, 20 checkmate patterns, 12 gambits, `ChessEngine` Multi-PV, `UciChessEngine` handshake |
+| `EndgameCoachUnitTest` | 3 | 3 | `EndgameCoach` positional weak-point & stalemate detection |
+| `EndgameTrainerAndAnimationUiTest` | 1 | 1 | Compose UI interactive Endgame Trainer board, Coach Explain, Slide Anim, Best Arrow toggles |
+| `EndgameTrainingViewModelTest` | 1 | 1 | `TrainingViewModel` endgame move submission, undo, and toggles |
+| `ExampleRobolectricTest` | 2 | 2 | `R.string.app_name == "Gamebit"` and Compose navigation (`Home -> Play -> Learn -> Analyze`) |
+| `ExampleUnitTest` | 1 | 1 | Basic JVM sanity |
+| `FirebaseAndGeminiCoachTest` | 3 | 3 | Firebase availability, Gemini AI coach error formatting & response parsing |
+| `GamebitFeaturesUpgradeTest` | 6 | 6 | Engine add-ons, NNUE weights parsing/caching, `findActivity()`, Home Daily Puzzle, ELO progress chart, Settings Engine / NNUE / Ping cards |
+| `GamebitUpgradeTest` | 12 | 12 | Board drag clamping, drop animations, 10 board themes & 9 piece sets, move classifications, bot dialogue & profiles |
+| `LocalChessEngineTest` | 3 | 3 | Legal/illegal move filtering, UCI parsing, promotion, checkmate, AI difficulty tiers |
+| `LocalGameHistoryAndPgnTest` | 2 | 2 | `LocalGameViewModel` move history navigation (`jumpToPly`, `stepFirstMove`, `stepPreviousMove`, `stepNextMove`, `stepLatestMove`) and PGN import/export |
+| `OnlineBackendAndAchievementsTest` | 4 | 4 | WebSocket normalization, `HttpAuthRepository`, `OnlineViewModel` state transitions, achievements |
 
 ---
 
-## 3. Universal APK Build Verification
-Command executed: `gradle :app:assembleDebug --no-daemon`
-- **Signing Verification**: `:app:validateSigningDebug` passes using root `debug.keystore` (`debugConfig`).
-- **Artifact Path**: `app/build/outputs/apk/debug/app-debug.apk`
-- **File Size**: `20,962,313` bytes (~19.99 MiB)
-- **SHA-256**: `8cd300813da7ad137c642248b1bfa503dcb32189d877aadd4fd175d5e62d5642`
-- **Packaging**: Single Universal APK (no `abi` splits in `app/build.gradle.kts`), `minSdk = 24`, `targetSdk = 36`, `versionName = 2.0.0`.
-
----
-
-## 4. Environment Constraints & Untested Runtime Hardware
-- **No Emulator / Physical Android Device in Container**: Instrumented `androidTest/` suites and live physical hardware audio/TTS/multi-window profiling cannot execute in this headless Linux build container.
-- **Remote ChessHub Backend**: Verified via unit tests with fake `OnlineChessRepository` and Moshi REST/WebSocket payload tests; live multiplayer end-to-end verification requires running a compatible ChessHub REST + WebSocket backend server.
+## 2. Build & Universal APK Verification
+- **Compilation Check**: `compile_applet` passes with 0 errors.
+- **Universal Debug APK**: `gradle :app:assembleDebug --no-daemon` produces `app/build/outputs/apk/debug/app-debug.apk` signed with `debugConfig` (`minSdk = 24`, `targetSdk = 36`, `applicationId = com.aistudio.chesshub.qmrtxk`).

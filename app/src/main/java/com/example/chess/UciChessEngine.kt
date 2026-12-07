@@ -19,23 +19,74 @@ import kotlinx.coroutines.launch
  * or native UCI binary transport can drop in without changing ViewModels.
  */
 class UciChessEngine(
-    lowMemoryMode: Boolean = false,
+    private val lowMemoryMode: Boolean = false,
+    initialAddonId: String = EngineAddonProfile.GAMEBIT_STANDARD.id,
+    initialNnueWeights: NnueWeightsProfile? = null,
+    initialThreads: Int = 1,
+    initialHashMb: Int = if (lowMemoryMode) 8 else 16,
 ) : ChessEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var engine = ChessEngine(lowMemoryMode = lowMemoryMode)
+    private var currentAddonId: String = initialAddonId
+    private var currentNnueWeights: NnueWeightsProfile? = initialNnueWeights
     private var currentState: ChessBoardState = ChessBoardState.standard()
     private var searchJob: Job? = null
 
-    override val engineName: String = "ChessHub Kotlin UCI Engine 2.0"
-
-    var optionThreads: Int = 1
+    var optionThreads: Int = initialThreads.coerceIn(1, 4)
         private set
-    var optionHashMb: Int = if (lowMemoryMode) 8 else 16
+    var optionHashMb: Int = initialHashMb.coerceIn(4, 64)
         private set
     var optionMultiPv: Int = if (lowMemoryMode) 1 else 3
         private set
     var optionOwnBook: Boolean = true
         private set
+    var optionUseNnue: Boolean = initialNnueWeights != null
+        private set
+    var optionEvalFile: String = initialNnueWeights?.fileName ?: ""
+        private set
+    var optionEngineAddon: String = EngineAddonProfile.fromId(initialAddonId).id
+        private set
+
+    private var engine = buildSearchEngine()
+
+    override val engineName: String
+        get() = engine.engineName
+
+    private fun buildSearchEngine(): KotlinChessSearchEngine = ChessEngine(
+        lowMemoryMode = lowMemoryMode || optionHashMb <= 8,
+        engineAddonId = optionEngineAddon,
+        nnueWeights = if (optionUseNnue) currentNnueWeights else null,
+        threads = optionThreads,
+        hashMb = optionHashMb,
+    )
+
+    fun configure(
+        engineAddonId: String,
+        nnueWeights: NnueWeightsProfile?,
+        useNnue: Boolean,
+        threads: Int,
+        hashMb: Int,
+    ) {
+        val nextAddon = EngineAddonProfile.fromId(engineAddonId).id
+        val nextThreads = threads.coerceIn(1, 4)
+        val nextHash = hashMb.coerceIn(4, 64)
+        val nextEvalFile = nnueWeights?.fileName ?: ""
+        if (optionEngineAddon == nextAddon &&
+            currentNnueWeights == nnueWeights &&
+            optionUseNnue == useNnue &&
+            optionThreads == nextThreads &&
+            optionHashMb == nextHash
+        ) {
+            return
+        }
+        currentAddonId = nextAddon
+        optionEngineAddon = nextAddon
+        currentNnueWeights = nnueWeights
+        optionUseNnue = useNnue
+        optionEvalFile = nextEvalFile
+        optionThreads = nextThreads
+        optionHashMb = nextHash
+        engine = buildSearchEngine()
+    }
 
     private val _outputLog = MutableStateFlow<List<String>>(emptyList())
     val outputLog: StateFlow<List<String>> = _outputLog.asStateFlow()
@@ -141,12 +192,16 @@ class UciChessEngine(
 
         when (tokens[0]) {
             "uci" -> {
-                out("id name ChessHub Kotlin UCI Engine 2.0")
-                out("id author ChessHub Project (Pure Kotlin)")
+                val activeProfile = EngineAddonProfile.fromId(optionEngineAddon)
+                out("id name ${activeProfile.displayName} (UCI)")
+                out("id author Gamebit Project (Pure Kotlin)")
                 out("option name Threads type spin default $optionThreads min 1 max 4")
                 out("option name Hash type spin default $optionHashMb min 4 max 64")
                 out("option name MultiPV type spin default $optionMultiPv min 1 max 3")
                 out("option name OwnBook type check default $optionOwnBook")
+                out("option name Use NNUE type check default $optionUseNnue")
+                out("option name EvalFile type string default ${optionEvalFile.ifBlank { "<internal>" }}")
+                out("option name EngineAddon type combo default $optionEngineAddon var gamebit_standard var stockfish_nnue var maia_human")
                 out("uciok")
             }
             "isready" -> {
@@ -155,8 +210,8 @@ class UciChessEngine(
             "ucinewgame" -> {
                 searchJob?.cancelAndJoin()
                 currentState = ChessBoardState.standard()
-                engine = ChessEngine(lowMemoryMode = optionHashMb <= 8)
-                out("info string new game initialized")
+                engine = buildSearchEngine()
+                out("info string new game initialized ($optionEngineAddon)")
             }
             "setoption" -> {
                 val nameIdx = tokens.indexOf("name")
@@ -165,13 +220,27 @@ class UciChessEngine(
                     val optName = tokens.subList(nameIdx + 1, valIdx).joinToString(" ").lowercase()
                     val optVal = tokens.subList(valIdx + 1, tokens.size).joinToString(" ")
                     when (optName) {
-                        "threads" -> optionThreads = optVal.toIntOrNull()?.coerceIn(1, 4) ?: optionThreads
+                        "threads" -> {
+                            optionThreads = optVal.toIntOrNull()?.coerceIn(1, 4) ?: optionThreads
+                            engine = buildSearchEngine()
+                        }
                         "hash" -> {
                             optionHashMb = optVal.toIntOrNull()?.coerceIn(4, 64) ?: optionHashMb
-                            engine = ChessEngine(lowMemoryMode = optionHashMb <= 8)
+                            engine = buildSearchEngine()
                         }
                         "multipv" -> optionMultiPv = optVal.toIntOrNull()?.coerceIn(1, 3) ?: optionMultiPv
                         "ownbook" -> optionOwnBook = optVal.equals("true", ignoreCase = true)
+                        "use nnue" -> {
+                            optionUseNnue = optVal.equals("true", ignoreCase = true)
+                            engine = buildSearchEngine()
+                        }
+                        "evalfile" -> {
+                            optionEvalFile = optVal
+                        }
+                        "engineaddon" -> {
+                            optionEngineAddon = EngineAddonProfile.fromId(optVal.lowercase()).id
+                            engine = buildSearchEngine()
+                        }
                     }
                     out("info string setoption $optName = $optVal")
                 }
@@ -249,7 +318,7 @@ class UciChessEngine(
 
     fun restartEngine() {
         searchJob?.cancel()
-        engine = ChessEngine(lowMemoryMode = optionHashMb <= 8)
+        engine = buildSearchEngine()
         _isRunning.value = true
         _isSearching.value = false
         emitLine("info string engine restarted cleanly")

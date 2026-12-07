@@ -25,6 +25,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
+import java.net.UnknownHostException
 
 private const val TAG = "GeminiCoachVM"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -218,6 +221,21 @@ class GeminiChessCoachViewModel : ViewModel() {
         askCoachInChat(displayPrompt = promptTitle, modelPrompt = fullPrompt)
     }
 
+    fun suggestBestMoveAndPlan(
+        fen: String,
+        pgnMoves: String,
+        engineEvalSummary: String,
+    ) {
+        val fullPrompt = buildString {
+            appendLine("Task: Suggest the best candidate move and winning/defensive plan")
+            appendLine("Current FEN: $fen")
+            if (pgnMoves.isNotBlank()) appendLine("Moves played so far: $pgnMoves")
+            if (engineEvalSummary.isNotBlank()) appendLine("Local engine telemetry: $engineEvalSummary")
+            appendLine("Recommend the strongest legal move in SAN with a crisp 2-3 move continuation, tactical justification, and main pitfall to avoid.")
+        }
+        askCoachInChat(displayPrompt = "Suggest best move", modelPrompt = fullPrompt)
+    }
+
     fun askFollowUpQuestion(
         fen: String,
         pgnMoves: String,
@@ -275,12 +293,12 @@ class GeminiChessCoachViewModel : ViewModel() {
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Gemini streaming timed out after fallback attempt", e)
-                _coachState.value = GeminiCoachUiState.Error("Gemini Coach timed out. Please try again.")
+                _coachState.value = GeminiCoachUiState.Error(formatGeminiError(e))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Gemini Coach generation failed", e)
-                _coachState.value = GeminiCoachUiState.Error(e.localizedMessage ?: "Gemini Coach request failed.")
+                _coachState.value = GeminiCoachUiState.Error(formatGeminiError(e))
             }
         }
     }
@@ -317,12 +335,12 @@ class GeminiChessCoachViewModel : ViewModel() {
                 _structuredState.value = GeminiStructuredUiState.Success(parsed)
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Structured analysis timed out after fallback attempt", e)
-                _structuredState.value = GeminiStructuredUiState.Error("Structured analysis timed out. Please try again.")
+                _structuredState.value = GeminiStructuredUiState.Error(formatGeminiError(e))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to generate or parse structured chess analysis", e)
-                _structuredState.value = GeminiStructuredUiState.Error(e.localizedMessage ?: "Failed to generate analysis.")
+                _structuredState.value = GeminiStructuredUiState.Error(formatGeminiError(e))
             }
         }
     }
@@ -335,6 +353,24 @@ class GeminiChessCoachViewModel : ViewModel() {
     }
 
     companion object {
+        internal fun formatGeminiError(error: Throwable): String {
+            val root = generateSequence(error) { it.cause }.lastOrNull() ?: error
+            val msg = (error.message.orEmpty() + " " + root.message.orEmpty()).lowercase()
+            return when {
+                error is TimeoutCancellationException || error is RequestTimeoutException || "timeout" in msg ->
+                    "Gemini Coach timed out. Check your connection and tap Retry."
+                error is QuotaExceededException || "quota" in msg || "429" in msg || "resource_exhausted" in msg ->
+                    "Gemini AI rate limit or quota reached temporarily. Please try again in a moment."
+                root is UnknownHostException || root is ConnectException || root is IOException && ("network" in msg || "unable to resolve" in msg) ->
+                    "No internet connection detected. Gemini Coach requires online access; local engine analysis remains available offline."
+                "app check" in msg || "403" in msg ->
+                    "Gemini Firebase App Check or API access is restricted on this build. Ensure Firebase AI Logic is active on the project."
+                "not initialized" in msg || "firebaseapp" in msg ->
+                    "Firebase is not initialized yet for Gemini Coach."
+                else -> error.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Gemini Coach request failed. Please try again."
+            }
+        }
         internal fun parseStructuredAnalysis(rawJson: String): GeminiStructuredAnalysis {
             val json = JSONObject(rawJson)
             val assessment = json.optString("assessment").ifBlank { "Balanced position." }

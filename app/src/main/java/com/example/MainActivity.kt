@@ -52,6 +52,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.credentials.CredentialManager
+import com.example.audio.ChessSoundType
 import com.example.audio.MusicPlayContext
 import com.example.audio.MusicPlayerManager
 import com.example.audio.SoundAndHapticsManager
@@ -65,17 +66,22 @@ import com.example.auth.deleteFirebaseAccountAndCredentials
 import com.example.auth.signOutFromFirebaseAndCredentials
 import com.example.chess.ChessBoardState
 import com.example.chess.ChessVariant
+import com.example.chess.NnueAddonManager
+import com.example.chess.NnueImportResult
 import com.example.data.local.AnimationMode
 import com.example.data.local.AppSettings
 import com.example.data.local.ChessHubDatabase
 import com.example.data.local.CollectionEntity
 import com.example.data.local.LocalChessRepository
+import com.example.data.local.PuzzlesAndLessonsCatalog
 import com.example.data.local.SettingsRepository
+import com.example.data.remote.DailyPuzzleDoc
 import com.example.data.remote.ExternalBroadcastItem
 import com.example.data.remote.ExternalChessApis
 import com.example.data.remote.ExternalPlayerSummary
 import com.example.data.remote.ExternalTvChannel
 import com.example.data.remote.FirestoreOnlineChessRepository
+import com.example.data.remote.NetworkPingReport
 import com.example.data.remote.RemoteChessHubOnlineRepository
 import com.example.data.remote.WebSocketConnectionState
 import com.example.firebase.configureAppCheck
@@ -555,10 +561,16 @@ private fun ChessHubMainShell(
     val studies by localRepo.observeStudies().collectAsStateWithLifecycle(initialValue = emptyList())
     val collections by localRepo.observeCollections().collectAsStateWithLifecycle(initialValue = emptyList())
 
-    // Offline public external watch fallback state (zero backend calls)
+    // Offline public external watch & daily puzzle fallback state
     var offlineBroadcasts by remember { mutableStateOf<List<ExternalBroadcastItem>>(emptyList()) }
     var offlineTv by remember { mutableStateOf<List<ExternalTvChannel>>(emptyList()) }
     var offlineExtPlayer by remember { mutableStateOf<ExternalPlayerSummary?>(null) }
+    var offlineDailyPuzzle by remember { mutableStateOf<DailyPuzzleDoc?>(null) }
+    var offlineDailySolved by remember { mutableStateOf(false) }
+
+    // Ping diagnostics state for Settings
+    var pingReport by remember { mutableStateOf<NetworkPingReport?>(null) }
+    var isPinging by remember { mutableStateOf(false) }
 
     // Online state subscriptions (when onlineVm != null)
     val onlineConnectionState by (onlineVm?.connectionState ?: MutableStateFlow(WebSocketConnectionState.DISCONNECTED)).collectAsStateWithLifecycle()
@@ -570,6 +582,7 @@ private fun ChessHubMainShell(
     val activeOnlineGame by (onlineVm?.activeGameDoc ?: MutableStateFlow(null)).collectAsStateWithLifecycle()
     val onlineChat by (onlineVm?.activeGameChat ?: MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
     val onlineRatingDelta by (onlineVm?.lastRatingDelta ?: MutableStateFlow(null)).collectAsStateWithLifecycle()
+    val onlineRatingHistory by (onlineVm?.ratingHistory ?: MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
     val playerSearchResults by (onlineVm?.playerSearchResults ?: MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
     val tournamentsState by (onlineVm?.tournaments ?: MutableStateFlow(UiState.Loading)).collectAsStateWithLifecycle()
     val tournamentEntries by (onlineVm?.selectedTournamentEntries ?: MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
@@ -585,6 +598,53 @@ private fun ChessHubMainShell(
     val onlineTv by (onlineVm?.tvChannels ?: MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
     val onlineExtPlayer by (onlineVm?.externalPlayerSummary ?: MutableStateFlow(null)).collectAsStateWithLifecycle()
     val adminReports by (onlineVm?.adminReports ?: MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
+    val onlineDailyPuzzleState by (onlineVm?.dailyPuzzleState ?: MutableStateFlow(UiState.Loading)).collectAsStateWithLifecycle()
+    val onlineDailyPuzzleSolved by (onlineVm?.dailyPuzzleSolvedToday ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
+
+    fun refreshOfflineOrOnlineDailyPuzzle() {
+        if (onlineVm != null) {
+            onlineVm.refreshDailyPuzzle()
+            return
+        }
+        scope.launch {
+            val todayKey = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date())
+            val remote = externalApis.fetchLichessDailyPuzzle().getOrNull()
+            if (remote != null) {
+                offlineDailyPuzzle = DailyPuzzleDoc(
+                    id = remote.id,
+                    puzzleDate = todayKey,
+                    title = remote.title,
+                    fen = remote.fen,
+                    solutionUci = remote.solutionUci,
+                    rating = remote.rating,
+                    themes = remote.themes,
+                    hint = remote.hint,
+                    explanation = remote.explanation,
+                )
+            } else {
+                val pool = PuzzlesAndLessonsCatalog.OFFLINE_PUZZLES
+                val daySeed = (System.currentTimeMillis() / 86_400_000L).toInt().coerceAtLeast(0)
+                val fallback = pool[daySeed % pool.size]
+                offlineDailyPuzzle = DailyPuzzleDoc(
+                    id = fallback.id,
+                    puzzleDate = todayKey,
+                    title = fallback.title,
+                    fen = fallback.fen,
+                    solutionUci = fallback.solutionUci,
+                    rating = fallback.rating,
+                    themes = fallback.themes,
+                    hint = fallback.hint,
+                    explanation = fallback.explanation,
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(onlineVm == null) {
+        if (onlineVm == null && offlineDailyPuzzle == null) {
+            refreshOfflineOrOnlineDailyPuzzle()
+        }
+    }
 
     LaunchedEffect(onlineStatusMsg) {
         val msg = onlineStatusMsg ?: return@LaunchedEffect
@@ -696,6 +756,52 @@ private fun ChessHubMainShell(
             onVoiceModeChange = { scope.launch { settingsRepo.setVoiceMode(it) } },
             onVoiceSpeedChange = { scope.launch { settingsRepo.setVoiceSpeed(it) } },
             onMoveFeedbackChange = { scope.launch { settingsRepo.setMoveFeedbackEnabled(it) } },
+            onPreferredEngineChange = { id -> scope.launch { settingsRepo.setPreferredEngineId(id) } },
+            onEngineAddonEnabledChange = { id, en -> scope.launch { settingsRepo.setEngineAddonEnabled(id, en) } },
+            onEngineThreadsChange = { th -> scope.launch { settingsRepo.setEngineThreads(th) } },
+            onEngineHashMbChange = { mb -> scope.launch { settingsRepo.setEngineHashMb(mb) } },
+            onNnueEnabledChange = { en -> scope.launch { settingsRepo.setNnueAddonEnabled(en) } },
+            onImportNnueUri = { uri ->
+                scope.launch {
+                    when (val res = NnueAddonManager.importFromUri(context, uri)) {
+                        is NnueImportResult.Success -> {
+                            settingsRepo.setNnueAddonProfile(res.profile)
+                            snackbarHostState.showSnackbar("Installed NNUE: ${res.profile.fileName}")
+                        }
+                        is NnueImportResult.Failure -> {
+                            snackbarHostState.showSnackbar(res.message)
+                        }
+                    }
+                }
+            },
+            onRemoveNnueAddon = {
+                scope.launch {
+                    NnueAddonManager.removeAddon(settings.nnueAddonFilePath)
+                    settingsRepo.clearNnueAddon()
+                    snackbarHostState.showSnackbar("Removed custom NNUE weights")
+                }
+            },
+            onResetCustomization = {
+                scope.launch {
+                    settingsRepo.resetBoardAndPieceCustomization()
+                    snackbarHostState.showSnackbar("Reset board & piece customization to defaults")
+                }
+            },
+            pingReport = pingReport,
+            isPinging = isPinging,
+            onRunPingDiagnostics = {
+                if (!isPinging) {
+                    isPinging = true
+                    scope.launch {
+                        try {
+                            val customUrl = (onlineBackendMode as? OnlineBackendMode.CustomRest)?.session?.serverUrl
+                            pingReport = externalApis.measureNetworkPing(customUrl)
+                        } finally {
+                            isPinging = false
+                        }
+                    }
+                }
+            },
         )
         return
     }
@@ -794,6 +900,28 @@ private fun ChessHubMainShell(
                                 }
                             },
                             onSwitchToOnlineSignIn = onSwitchToOnlineSignIn,
+                            dailyPuzzle = if (onlineVm != null) (onlineDailyPuzzleState as? UiState.Success)?.data else offlineDailyPuzzle,
+                            isDailyPuzzleSolved = if (onlineVm != null) onlineDailyPuzzleSolved else offlineDailySolved,
+                            onRefreshDailyPuzzle = { refreshOfflineOrOnlineDailyPuzzle() },
+                            onDailyPuzzleAttempted = { date, solved, attempts, secs ->
+                                if (onlineVm != null) {
+                                    onlineVm.submitDailyPuzzleResult(date, solved, attempts, secs)
+                                } else if (solved) {
+                                    offlineDailySolved = true
+                                }
+                                if (solved) {
+                                    scope.launch { snackbarHostState.showSnackbar("Daily puzzle solved!") }
+                                }
+                            },
+                            onPlayDailyPuzzleMoveSfx = { isCap, isCheck, isSolved ->
+                                val type = when {
+                                    isSolved -> ChessSoundType.GAME_END
+                                    isCheck -> ChessSoundType.CHECK
+                                    isCap -> ChessSoundType.CAPTURE
+                                    else -> ChessSoundType.MOVE
+                                }
+                                soundManager.play(type, settings)
+                            },
                         )
                         1 -> PlayScreen(
                             localState = localGameState,
@@ -988,6 +1116,14 @@ private fun ChessHubMainShell(
                                 }.orEmpty()
                                 geminiCoachVm.explainPositionStream(fen, moves, evalSummary)
                             },
+                            onGeminiSuggestBestMove = {
+                                val fen = analysisState.currentNode.state.toFen()
+                                val moves = analysisState.rootNode.mainLine().joinToString(" ") { it.san }
+                                val evalSummary = analysisState.engineLines.firstOrNull()?.let {
+                                    "Eval ${it.formattedScore} (depth ${it.depth}): ${it.pvSan.take(5).joinToString(" ")}"
+                                }.orEmpty()
+                                geminiCoachVm.suggestBestMoveAndPlan(fen, moves, evalSummary)
+                            },
                             onGeminiStructuredPlan = {
                                 val fen = analysisState.currentNode.state.toFen()
                                 val moves = analysisState.rootNode.mainLine().joinToString(" ") { it.san }
@@ -1110,6 +1246,7 @@ private fun ChessHubMainShell(
                                 analysisVm.loadSavedGame(game)
                                 selectedTab = 3
                             },
+                            ratingHistory = onlineRatingHistory,
                         )
                     }
                 }

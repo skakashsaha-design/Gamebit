@@ -1454,6 +1454,64 @@ class FirestoreOnlineChessRepository(
         }
     }
 
+    override suspend fun fetchDailyPuzzle(puzzleDate: String): Result<DailyPuzzleDoc?> {
+        val cleanDate = puzzleDate.trim().replace(Regex("[^A-Za-z0-9_.-]"), "")
+        if (cleanDate.isBlank()) return Result.success(null)
+        val path = "daily_puzzles/$cleanDate"
+        return try {
+            if (auth.currentUser == null) return Result.success(null)
+            val snap = db.collection("daily_puzzles").document(cleanDate).get().await()
+            val doc = snap.toObject(FirestoreDailyPuzzle::class.java)?.toDomain()
+                ?.takeIf { it.fen.isNotBlank() && it.solutionUci.isNotEmpty() }
+            if (doc != null) {
+                Result.success(doc)
+            } else {
+                val latestSnap = db.collection("daily_puzzles").limit(1).get().await()
+                val latest = latestSnap.documents.firstOrNull()
+                    ?.toObject(FirestoreDailyPuzzle::class.java)
+                    ?.toDomain()
+                    ?.takeIf { it.fen.isNotBlank() && it.solutionUci.isNotEmpty() }
+                Result.success(latest)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun recordDailyPuzzleSolve(
+        puzzleDate: String,
+        solved: Boolean,
+        attempts: Int,
+        timeSpentSec: Long,
+    ): Result<Unit> {
+        val cleanDate = puzzleDate.trim().replace(Regex("[^A-Za-z0-9_.-]"), "").ifBlank { "daily" }
+        var path = "users/daily_puzzle_solves/$cleanDate"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("users").document(uid)
+                .collection("daily_puzzle_solves").document(cleanDate)
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "puzzleDate" to cleanDate,
+                    "solved" to solved,
+                    "attempts" to attempts.coerceIn(1, 1000),
+                    "timeSpentSec" to timeSpentSec.coerceIn(0L, 86400L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     private suspend fun recordGameRatingOutcome(uid: String, game: OnlineGameDoc): RatingDeltaResult? {
         return try {
             val category = when {

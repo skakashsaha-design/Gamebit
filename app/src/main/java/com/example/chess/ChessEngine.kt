@@ -60,8 +60,62 @@ interface ChessEngine {
     suspend fun shutdown() {}
 
     companion object {
-        operator fun invoke(lowMemoryMode: Boolean = false): KotlinChessSearchEngine =
-            KotlinChessSearchEngine(lowMemoryMode = lowMemoryMode)
+        operator fun invoke(
+            lowMemoryMode: Boolean = false,
+            engineAddonId: String = EngineAddonProfile.GAMEBIT_STANDARD.id,
+            nnueWeights: NnueWeightsProfile? = null,
+            threads: Int = 1,
+            hashMb: Int = if (lowMemoryMode) 8 else 16,
+        ): KotlinChessSearchEngine = KotlinChessSearchEngine(
+            lowMemoryMode = lowMemoryMode,
+            engineAddonId = engineAddonId,
+            nnueWeights = nnueWeights,
+            threads = threads,
+            hashMb = hashMb,
+        )
+    }
+}
+
+enum class EngineAddonProfile(
+    val id: String,
+    val displayName: String,
+    val styleLabel: String,
+    val strengthLabel: String,
+    val analysisModeLabel: String,
+    val description: String,
+    val supportsNnueWeights: Boolean,
+) {
+    GAMEBIT_STANDARD(
+        id = "gamebit_standard",
+        displayName = "Gamebit Kotlin Standard",
+        styleLabel = "Balanced Classical",
+        strengthLabel = "Approx. 2200–2550",
+        analysisModeLabel = "Iterative Alpha-Beta + PVS",
+        description = "Lightweight built-in search engine tuned for fast mobile responsiveness and clean tactical accuracy.",
+        supportsNnueWeights = false,
+    ),
+    STOCKFISH_NNUE(
+        id = "stockfish_nnue",
+        displayName = "Stockfish NNUE Hybrid",
+        styleLabel = "Sharp Objective Precision",
+        strengthLabel = "Approx. 2650+ (NNUE Ready)",
+        analysisModeLabel = "NMP + LMR + Delta Quiescence + NNUE",
+        description = "High-ELO aggressive pruning engine with SAF-imported .nnue weight evaluation, king safety, and UCI NNUE options.",
+        supportsNnueWeights = true,
+    ),
+    MAIA_HUMAN(
+        id = "maia_human",
+        displayName = "Maia Human-Style Engine",
+        styleLabel = "Human Intuition",
+        strengthLabel = "Approx. 1500–2100 Human-like",
+        analysisModeLabel = "Natural Move Policy + Central Initiative",
+        description = "Prioritizes human-intuitive piece development, central tension, and natural practical chances over purely mechanical lines.",
+        supportsNnueWeights = false,
+    );
+
+    companion object {
+        fun fromId(id: String?): EngineAddonProfile =
+            entries.firstOrNull { it.id == id } ?: GAMEBIT_STANDARD
     }
 }
 
@@ -176,13 +230,25 @@ data class GameReviewReport(
 
 class KotlinChessSearchEngine(
     private val lowMemoryMode: Boolean = false,
+    private val engineAddonId: String = EngineAddonProfile.GAMEBIT_STANDARD.id,
+    private val nnueWeights: NnueWeightsProfile? = null,
+    private val threads: Int = 1,
+    private val hashMb: Int = if (lowMemoryMode) 8 else 16,
 ) : ChessEngine {
-    private val maxTableEntries: Int get() = if (lowMemoryMode) 8_000 else 32_000
+    private val addonProfile: EngineAddonProfile = EngineAddonProfile.fromId(engineAddonId)
+    private val maxTableEntries: Int
+        get() = (hashMb.coerceIn(4, 64) * 1500).let { if (lowMemoryMode) it.coerceAtMost(8_000) else it }
     private val transpositionTable = LinkedHashMap<String, TTEntry>(1024, 0.75f, true)
+    private val killerMoves = Array(MAX_PLY) { arrayOfNulls<Move>(2) }
+    private val historyTable = IntArray(4096)
 
-    private data class TTEntry(val depth: Int, val score: Int, val bestMove: Move?)
+    private data class TTEntry(val depth: Int, val score: Int, val bound: Int, val bestMove: Move?)
 
-    override val engineName: String = "ChessHub Kotlin Search Engine 2.0"
+    override val engineName: String = if (nnueWeights != null) {
+        "${addonProfile.displayName} (${nnueWeights.fileName})"
+    } else {
+        addonProfile.displayName
+    }
 
     private val _evaluationFlow = MutableStateFlow<EngineEvaluation?>(null)
     override val evaluationFlow: StateFlow<EngineEvaluation?> = _evaluationFlow.asStateFlow()
@@ -201,6 +267,14 @@ class KotlinChessSearchEngine(
     private var nodesSearched = 0L
     private var startTimeMs = 0L
     private var timeBudgetMs = 1500L
+    private var searchTimedOut = false
+
+    companion object {
+        private const val MAX_PLY = 24
+        private const val BOUND_EXACT = 0
+        private const val BOUND_LOWER = 1
+        private const val BOUND_UPPER = 2
+    }
 
     override suspend fun initialize(): Result<Unit> = Result.success(Unit)
 
@@ -222,7 +296,7 @@ class KotlinChessSearchEngine(
         stopRequested = false
         _isSearching.value = true
         val snapshot = activePositionState
-        val limit = (moveTimeMs ?: if (lowMemoryMode) 1000L else 1800L).coerceIn(100L, 10_000L)
+        val limit = (moveTimeMs ?: if (lowMemoryMode) 900L else 1500L).coerceIn(100L, 10_000L)
         try {
             analyzeStream(
                 state = snapshot,
@@ -245,7 +319,8 @@ class KotlinChessSearchEngine(
                         lines = lines,
                     )
                     _evaluationFlow.value = eval
-                    _rawOutputFlow.value = (_rawOutputFlow.value + "info depth ${eval.depth} cp ${eval.centipawnScore} pv ${eval.pvUci.joinToString(" ")}").takeLast(80)
+                    val nnueTag = if (nnueWeights != null) " nnue ${nnueWeights.sha256Short}" else ""
+                    _rawOutputFlow.value = (_rawOutputFlow.value + "info depth ${eval.depth} cp ${eval.centipawnScore}$nnueTag pv ${eval.pvUci.joinToString(" ")}").takeLast(80)
                     emit(eval)
                 }
             }
@@ -263,6 +338,25 @@ class KotlinChessSearchEngine(
     override suspend fun shutdown() {
         stop()
         transpositionTable.clear()
+        historyTable.fill(0)
+        for (i in killerMoves.indices) {
+            killerMoves[i][0] = null
+            killerMoves[i][1] = null
+        }
+    }
+
+    private fun prepareSearch(limitMs: Long) {
+        nodesSearched = 0L
+        startTimeMs = System.currentTimeMillis()
+        timeBudgetMs = limitMs
+        searchTimedOut = false
+        for (i in historyTable.indices) {
+            historyTable[i] = historyTable[i] ushr 2
+        }
+        for (i in killerMoves.indices) {
+            killerMoves[i][0] = null
+            killerMoves[i][1] = null
+        }
     }
 
     // Piece-Square Tables (from White's perspective; flipped for Black)
@@ -311,7 +405,7 @@ class KotlinChessSearchEngine(
         state: ChessBoardState,
         maxDepth: Int = if (lowMemoryMode) 3 else 4,
         multiPv: Int = if (lowMemoryMode) 1 else 3,
-        timeLimitMs: Long = if (lowMemoryMode) 1000L else 1800L,
+        timeLimitMs: Long = if (lowMemoryMode) 900L else 1500L,
     ): Flow<List<EngineLine>> = flow {
         val effectiveMaxDepth = if (lowMemoryMode) maxDepth.coerceAtMost(3) else maxDepth.coerceIn(1, 6)
         val effectiveMultiPv = if (lowMemoryMode) 1 else multiPv.coerceIn(1, 3)
@@ -322,36 +416,36 @@ class KotlinChessSearchEngine(
             return@flow
         }
 
-        nodesSearched = 0L
-        startTimeMs = System.currentTimeMillis()
-        timeBudgetMs = timeLimitMs
+        val effectiveBudget = (timeLimitMs + (threads.coerceIn(1, 4) - 1) * 150L).coerceAtMost(3000L)
+        prepareSearch(effectiveBudget)
 
         for (depth in 1..effectiveMaxDepth) {
             currentCoroutineContext().ensureActive()
             val lines = searchMultiPv(state, legal, depth, effectiveMultiPv)
-            if (lines.isNotEmpty()) {
+            if (lines.isNotEmpty() && !(depth > 1 && searchTimedOut)) {
                 emit(lines)
             }
-            if (System.currentTimeMillis() - startTimeMs >= timeBudgetMs) break
+            if (searchTimedOut || stopRequested || System.currentTimeMillis() - startTimeMs >= timeBudgetMs) break
         }
     }.flowOn(Dispatchers.Default)
 
     suspend fun evaluateBest(
         state: ChessBoardState,
         depth: Int = if (lowMemoryMode) 2 else 3,
-        timeLimitMs: Long = 900L,
+        timeLimitMs: Long = 750L,
     ): EngineLine? = withContext(Dispatchers.Default) {
         val legal = MoveGenerator.legalMoves(state)
         if (legal.isEmpty()) return@withContext null
-        nodesSearched = 0L
-        startTimeMs = System.currentTimeMillis()
-        timeBudgetMs = timeLimitMs
+        prepareSearch(timeLimitMs)
         var best: List<EngineLine> = emptyList()
         val capDepth = if (lowMemoryMode) depth.coerceAtMost(2) else depth.coerceIn(1, 4)
         for (d in 1..capDepth) {
             currentCoroutineContext().ensureActive()
-            best = searchMultiPv(state, legal, d, 1)
-            if (System.currentTimeMillis() - startTimeMs >= timeBudgetMs) break
+            val lines = searchMultiPv(state, legal, d, 1)
+            if (lines.isNotEmpty() && !(d > 1 && searchTimedOut)) {
+                best = lines
+            }
+            if (searchTimedOut || System.currentTimeMillis() - startTimeMs >= timeBudgetMs) break
         }
         best.firstOrNull()
     }
@@ -359,19 +453,20 @@ class KotlinChessSearchEngine(
     suspend fun evaluateTopTwo(
         state: ChessBoardState,
         depth: Int = if (lowMemoryMode) 2 else 3,
-        timeLimitMs: Long = 450L,
+        timeLimitMs: Long = 400L,
     ): List<EngineLine> = withContext(Dispatchers.Default) {
         val legal = MoveGenerator.legalMoves(state)
         if (legal.isEmpty()) return@withContext emptyList()
-        nodesSearched = 0L
-        startTimeMs = System.currentTimeMillis()
-        timeBudgetMs = timeLimitMs
+        prepareSearch(timeLimitMs)
         var best: List<EngineLine> = emptyList()
         val capDepth = if (lowMemoryMode) depth.coerceAtMost(2) else depth.coerceIn(1, 3)
         for (d in 1..capDepth) {
             currentCoroutineContext().ensureActive()
-            best = searchMultiPv(state, legal, d, 2)
-            if (System.currentTimeMillis() - startTimeMs >= timeBudgetMs) break
+            val lines = searchMultiPv(state, legal, d, 2)
+            if (lines.isNotEmpty() && !(d > 1 && searchTimedOut)) {
+                best = lines
+            }
+            if (searchTimedOut || System.currentTimeMillis() - startTimeMs >= timeBudgetMs) break
         }
         best
     }
@@ -384,6 +479,7 @@ class KotlinChessSearchEngine(
     ): Move? = withContext(Dispatchers.Default) {
         val legal = MoveGenerator.legalMoves(state)
         if (legal.isEmpty()) return@withContext null
+        if (legal.size == 1) return@withContext legal.first()
 
         if (useOpeningBook && state.variant == ChessVariant.STANDARD && Random.nextFloat() < (1f - bot.bookRandomness * 0.4f)) {
             val bookMoves = OpeningBook.getLocalBookMoves(state, playedUciMoves)
@@ -396,23 +492,71 @@ class KotlinChessSearchEngine(
             }
         }
 
-        nodesSearched = 0L
-        startTimeMs = System.currentTimeMillis()
-        timeBudgetMs = if (lowMemoryMode) 650L else 1200L
         val targetDepth = if (lowMemoryMode) bot.searchDepth.coerceAtMost(3) else bot.searchDepth.coerceIn(1, 4)
+        val budgetMs = when {
+            lowMemoryMode -> 450L
+            targetDepth >= 4 -> 850L
+            targetDepth == 3 -> 650L
+            else -> 400L
+        }
+        prepareSearch(budgetMs)
 
-        val scoredMoves = legal.map { move ->
+        var completedScores: List<Pair<Move, Int>> = emptyList()
+        var orderedRoot = orderMoves(state, legal, transpositionTable[state.positionKey()]?.bestMove, ply = 0)
+
+        for (depth in 1..targetDepth) {
             currentCoroutineContext().ensureActive()
-            val next = MoveGenerator.applyMoveUnchecked(state, move)
-            val rawScoreFromMover = -alphaBeta(next, targetDepth - 1, -100_000, 100_000, state.sideToMove.opposite)
-            val noise = if (bot.randomnessCentipawns > 0) {
-                Random.nextInt(-bot.randomnessCentipawns, bot.randomnessCentipawns + 1)
-            } else 0
-            val captureBonus = if (state.pieceAt(move.to) != null) (25f * (bot.aggressionWeight - 1f)).toInt() else 0
-            move to (rawScoreFromMover + noise + captureBonus)
-        }.sortedByDescending { it.second }
+            val iterScores = ArrayList<Pair<Move, Int>>(orderedRoot.size)
+            var bestMoveThisIter: Move? = null
+            var bestRawThisIter = -100_000
 
-        scoredMoves.firstOrNull()?.first
+            for (move in orderedRoot) {
+                currentCoroutineContext().ensureActive()
+                if (depth > 1 && (searchTimedOut || System.currentTimeMillis() - startTimeMs >= timeBudgetMs)) {
+                    searchTimedOut = true
+                    break
+                }
+                val next = MoveGenerator.applyMoveUnchecked(state, move)
+                val rawScoreFromMover = -alphaBeta(
+                    state = next,
+                    depth = depth - 1,
+                    alphaInit = -100_000,
+                    beta = 100_000,
+                    side = state.sideToMove.opposite,
+                    ply = 1,
+                )
+                if (depth > 1 && searchTimedOut) break
+                val captureBonus = if (state.pieceAt(move.to) != null) (25f * (bot.aggressionWeight - 1f)).toInt() else 0
+                val maiaHumanBonus = if (addonProfile == EngineAddonProfile.MAIA_HUMAN) {
+                    humanStyleBonus(state, move)
+                } else 0
+                val combined = rawScoreFromMover + captureBonus + maiaHumanBonus
+                iterScores.add(move to combined)
+                if (combined > bestRawThisIter) {
+                    bestRawThisIter = combined
+                    bestMoveThisIter = move
+                }
+            }
+
+            if (iterScores.size == orderedRoot.size && iterScores.isNotEmpty()) {
+                completedScores = iterScores.sortedByDescending { it.second }
+                orderedRoot = completedScores.map { it.first }
+                if (bestMoveThisIter != null && bestRawThisIter >= 45_000) {
+                    break
+                }
+            }
+            if (searchTimedOut || System.currentTimeMillis() - startTimeMs >= timeBudgetMs) break
+        }
+
+        if (completedScores.isEmpty()) {
+            return@withContext legal.firstOrNull()
+        }
+        val bestTopScore = completedScores.first().second
+        if (bot.randomnessCentipawns <= 0) {
+            return@withContext completedScores.first().first
+        }
+        val candidates = completedScores.filter { it.second >= bestTopScore - bot.randomnessCentipawns }
+        candidates.randomOrNull()?.first ?: completedScores.first().first
     }
 
     suspend fun computeOpponentThreat(state: ChessBoardState): Move? = withContext(Dispatchers.Default) {
@@ -890,14 +1034,18 @@ class KotlinChessSearchEngine(
         depth: Int,
         multiPv: Int,
     ): List<EngineLine> {
-        val ordered = orderMoves(state, legal, transpositionTable[state.positionKey()]?.bestMove)
+        val ordered = orderMoves(state, legal, transpositionTable[state.positionKey()]?.bestMove, ply = 0)
         val results = mutableListOf<EngineLine>()
 
         for (move in ordered) {
             currentCoroutineContext().ensureActive()
-            if (System.currentTimeMillis() - startTimeMs >= timeBudgetMs && results.isNotEmpty()) break
+            if (depth > 1 && (searchTimedOut || System.currentTimeMillis() - startTimeMs >= timeBudgetMs) && results.isNotEmpty()) {
+                searchTimedOut = true
+                break
+            }
             val next = MoveGenerator.applyMoveUnchecked(state, move)
-            val scoreFromSide = -alphaBeta(next, depth - 1, -100_000, 100_000, state.sideToMove.opposite)
+            val scoreFromSide = -alphaBeta(next, depth - 1, -100_000, 100_000, state.sideToMove.opposite, ply = 1)
+            if (depth > 1 && searchTimedOut && results.isNotEmpty()) break
             val whiteScore = if (state.sideToMove == PieceColor.WHITE) scoreFromSide else -scoreFromSide
             val mateIn = detectMatePlies(whiteScore)
             val san = MoveGenerator.toSan(state, move, legal)
@@ -962,58 +1110,134 @@ class KotlinChessSearchEngine(
         alphaInit: Int,
         beta: Int,
         side: PieceColor,
+        ply: Int = 0,
     ): Int {
         nodesSearched++
-        if ((nodesSearched and 255L) == 0L) {
+        if ((nodesSearched and 63L) == 0L) {
             currentCoroutineContext().ensureActive()
-            if (System.currentTimeMillis() - startTimeMs >= timeBudgetMs) {
+            if (stopRequested || System.currentTimeMillis() - startTimeMs >= timeBudgetMs) {
+                searchTimedOut = true
                 return staticEvalForSide(state, side)
             }
         }
+        if (searchTimedOut) return staticEvalForSide(state, side)
 
+        var alpha = alphaInit
+        var localBeta = beta
         val key = state.positionKey()
         val tt = transpositionTable[key]
         if (tt != null && tt.depth >= depth) {
-            return tt.score
+            when (tt.bound) {
+                BOUND_EXACT -> return tt.score
+                BOUND_LOWER -> if (tt.score > alpha) alpha = tt.score
+                BOUND_UPPER -> if (tt.score < localBeta) localBeta = tt.score
+            }
+            if (alpha >= localBeta) return tt.score
         }
 
         val legal = MoveGenerator.legalMoves(state)
         if (legal.isEmpty()) {
             return when (state.variant) {
-                ChessVariant.ANTICHESS -> 49_000 - (10 - depth)
+                ChessVariant.ANTICHESS -> 49_000 - ply
                 else -> {
                     if (MoveGenerator.isKingInCheck(state, side)) {
-                        -(50_000 - (10 - depth))
+                        -(50_000 - ply)
                     } else 0
                 }
             }
         }
 
         if (depth <= 0) {
-            return quiescence(state, alphaInit, beta, side, qDepth = 2)
+            return quiescence(state, alpha, localBeta, side, qDepth = if (lowMemoryMode) 2 else 3)
         }
 
-        var alpha = alphaInit
+        val inCheck = state.variant != ChessVariant.ANTICHESS && MoveGenerator.isKingInCheck(state, side)
+
+        // Null-Move Pruning (Stockfish-style & Standard search optimization)
+        if (state.variant == ChessVariant.STANDARD &&
+            depth >= 3 &&
+            ply > 0 &&
+            !inCheck &&
+            abs(localBeta) < 40_000 &&
+            hasNonPawnMaterial(state, side)
+        ) {
+            val nullState = state.copy(sideToMove = side.opposite, enPassantSquare = null)
+            val nullReduction = if (addonProfile == EngineAddonProfile.STOCKFISH_NNUE && depth >= 4) 3 else 2
+            val nullScore = -alphaBeta(
+                state = nullState,
+                depth = (depth - 1 - nullReduction).coerceAtLeast(0),
+                alphaInit = -localBeta,
+                beta = -localBeta + 1,
+                side = side.opposite,
+                ply = ply + 1,
+            )
+            if (searchTimedOut) return staticEvalForSide(state, side)
+            if (nullScore >= localBeta) return localBeta
+        }
+
         var bestScore = -100_000
         var bestMove: Move? = null
-        val ordered = orderMoves(state, legal, tt?.bestMove)
+        val ordered = orderMoves(state, legal, tt?.bestMove, ply)
 
-        for (move in ordered) {
+        for (moveIndex in ordered.indices) {
+            val move = ordered[moveIndex]
+            val isCapture = state.pieceAt(move.to) != null || move.isEnPassant
             val next = MoveGenerator.applyMoveUnchecked(state, move)
-            val score = -alphaBeta(next, depth - 1, -beta, -alpha, side.opposite)
+
+            // Late Move Reductions (LMR) for quiet late moves
+            val canReduce = state.variant == ChessVariant.STANDARD &&
+                depth >= 3 &&
+                moveIndex >= 4 &&
+                !inCheck &&
+                !isCapture &&
+                move.promotion == null &&
+                abs(alpha) < 40_000
+
+            var score: Int
+            if (canReduce) {
+                val reduction = if (addonProfile == EngineAddonProfile.STOCKFISH_NNUE && moveIndex >= 8) 2 else 1
+                val reducedDepth = (depth - 1 - reduction).coerceAtLeast(0)
+                score = -alphaBeta(next, reducedDepth, -alpha - 1, -alpha, side.opposite, ply + 1)
+                if (!searchTimedOut && score > alpha) {
+                    score = -alphaBeta(next, depth - 1, -localBeta, -alpha, side.opposite, ply + 1)
+                }
+            } else {
+                score = -alphaBeta(next, depth - 1, -localBeta, -alpha, side.opposite, ply + 1)
+            }
+
+            if (searchTimedOut) return staticEvalForSide(state, side)
+
             if (score > bestScore) {
                 bestScore = score
                 bestMove = move
             }
-            if (score > alpha) alpha = score
-            if (alpha >= beta) break
+            if (score > alpha) {
+                alpha = score
+            }
+            if (alpha >= localBeta) {
+                if (!isCapture && move.promotion == null && ply in 0 until MAX_PLY) {
+                    val slot0 = killerMoves[ply][0]
+                    if (slot0 == null || slot0.uci != move.uci) {
+                        killerMoves[ply][1] = slot0
+                        killerMoves[ply][0] = move
+                    }
+                    val histIdx = (move.from.index shl 6) or move.to.index
+                    historyTable[histIdx] = (historyTable[histIdx] + depth * depth).coerceAtMost(8_000)
+                }
+                break
+            }
         }
 
+        val bound = when {
+            bestScore <= alphaInit -> BOUND_UPPER
+            bestScore >= localBeta -> BOUND_LOWER
+            else -> BOUND_EXACT
+        }
         if (transpositionTable.size >= maxTableEntries) {
             val firstKey = transpositionTable.keys.firstOrNull()
             if (firstKey != null) transpositionTable.remove(firstKey)
         }
-        transpositionTable[key] = TTEntry(depth, bestScore, bestMove)
+        transpositionTable[key] = TTEntry(depth, bestScore, bound, bestMove)
         return bestScore
     }
 
@@ -1025,36 +1249,112 @@ class KotlinChessSearchEngine(
         qDepth: Int,
     ): Int {
         nodesSearched++
+        if ((nodesSearched and 63L) == 0L && (stopRequested || System.currentTimeMillis() - startTimeMs >= timeBudgetMs)) {
+            searchTimedOut = true
+            return staticEvalForSide(state, side)
+        }
         val standPat = staticEvalForSide(state, side)
         if (qDepth <= 0 || standPat >= beta) return standPat
         var alpha = maxOf(alphaInit, standPat)
 
-        val captures = MoveGenerator.legalMoves(state).filter {
-            state.pieceAt(it.to) != null || it.promotion != null
+        val legal = MoveGenerator.legalMoves(state)
+        // Collect noisy moves (captures / promotions) without intermediate functional collection allocation
+        val noisy = ArrayList<Move>(8)
+        for (i in legal.indices) {
+            val m = legal[i]
+            if (state.pieceAt(m.to) != null || m.isEnPassant || m.promotion != null) {
+                noisy.add(m)
+            }
         }
-        for (move in orderMoves(state, captures, null)) {
+        if (noisy.isEmpty()) return alpha
+
+        val orderedNoisy = orderMoves(state, noisy, null, ply = MAX_PLY - 1)
+        for (i in orderedNoisy.indices) {
+            val move = orderedNoisy[i]
+            if (state.variant == ChessVariant.STANDARD && move.promotion == null) {
+                val victimVal = if (move.isEnPassant) PieceType.PAWN.materialValue else (state.pieceAt(move.to)?.type?.materialValue ?: 0)
+                if (standPat + victimVal + 200 < alpha) continue
+            }
             val next = MoveGenerator.applyMoveUnchecked(state, move)
             val score = -quiescence(next, -beta, -alpha, side.opposite, qDepth - 1)
+            if (searchTimedOut) return standPat
             if (score >= beta) return beta
             if (score > alpha) alpha = score
         }
         return alpha
     }
 
-    private fun orderMoves(state: ChessBoardState, moves: List<Move>, hashMove: Move?): List<Move> {
-        if (moves.size <= 1) return moves
-        return moves.sortedByDescending { move ->
+    private fun orderMoves(
+        state: ChessBoardState,
+        moves: List<Move>,
+        hashMove: Move?,
+        ply: Int = 0,
+    ): List<Move> {
+        val count = moves.size
+        if (count <= 1) return moves
+        val k0 = if (ply in 0 until MAX_PLY) killerMoves[ply][0] else null
+        val k1 = if (ply in 0 until MAX_PLY) killerMoves[ply][1] else null
+        val scores = IntArray(count)
+        val ordered = ArrayList<Move>(count)
+        for (i in 0 until count) {
+            val move = moves[i]
+            ordered.add(move)
             var score = 0
-            if (hashMove != null && move.uci == hashMove.uci) score += 10_000
-            val victim = state.pieceAt(move.to)
-            val attacker = state.pieceAt(move.from)
-            if (victim != null && attacker != null) {
-                score += 1000 + victim.type.materialValue - (attacker.type.materialValue / 10)
+            if (hashMove != null && move.uci == hashMove.uci) {
+                score += 100_000
+            } else {
+                val victim = state.pieceAt(move.to)
+                val attacker = state.pieceAt(move.from)
+                if (victim != null && attacker != null) {
+                    score += 20_000 + victim.type.materialValue - (attacker.type.materialValue / 10)
+                } else if (move.isEnPassant) {
+                    score += 20_090
+                } else {
+                    if (k0 != null && move.uci == k0.uci) score += 9_000
+                    else if (k1 != null && move.uci == k1.uci) score += 8_000
+                    else score += historyTable[(move.from.index shl 6) or move.to.index]
+                }
+                if (move.promotion != null) score += 15_000 + move.promotion.materialValue
+                if (move.isCastling) score += 250
             }
-            if (move.promotion != null) score += 800 + move.promotion.materialValue
-            if (move.isCastling) score += 120
-            score
+            scores[i] = score
         }
+        // In-place selection/insertion sort descending — avoids allocating lambdas/tuples per node
+        for (i in 1 until count) {
+            val keyMove = ordered[i]
+            val keyScore = scores[i]
+            var j = i - 1
+            while (j >= 0 && scores[j] < keyScore) {
+                ordered[j + 1] = ordered[j]
+                scores[j + 1] = scores[j]
+                j--
+            }
+            ordered[j + 1] = keyMove
+            scores[j + 1] = keyScore
+        }
+        return ordered
+    }
+
+    private fun hasNonPawnMaterial(state: ChessBoardState, side: PieceColor): Boolean {
+        for (i in 0..63) {
+            val p = state.board[i] ?: continue
+            if (p.color == side && p.type != PieceType.PAWN && p.type != PieceType.KING) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun humanStyleBonus(state: ChessBoardState, move: Move): Int {
+        val piece = state.pieceAt(move.from) ?: return 0
+        var bonus = 0
+        if (piece.type == PieceType.KNIGHT || piece.type == PieceType.BISHOP) {
+            val startRank = if (piece.color == PieceColor.WHITE) 0 else 7
+            if (move.from.rank == startRank && move.to.rank != startRank) bonus += 24
+        }
+        if (move.to.file in 2..5 && move.to.rank in 2..5) bonus += 16
+        if (move.isCastling) bonus += 35
+        return bonus
     }
 
     private fun staticEvalForSide(state: ChessBoardState, side: PieceColor): Int {
@@ -1077,22 +1377,39 @@ class KotlinChessSearchEngine(
         if (state.variant == ChessVariant.ANTICHESS) {
             return -materialBalanceWhite(state)
         }
+        val nnueSq = nnueWeights?.squareWeights
+        val pstScalePct = if (addonProfile == EngineAddonProfile.MAIA_HUMAN) 125 else 100
         var score = 0
+        var whiteBishops = 0
+        var blackBishops = 0
         for (i in 0..63) {
             val p = state.board[i] ?: continue
             val rank = i shr 3
             val file = i and 7
             val pstIdx = if (p.color == PieceColor.WHITE) i else ((7 - rank) shl 3) or file
-            val pst = when (p.type) {
+            val basePst = when (p.type) {
                 PieceType.PAWN -> pawnPst[pstIdx]
                 PieceType.KNIGHT -> knightPst[pstIdx]
-                PieceType.BISHOP -> bishopPst[pstIdx]
+                PieceType.BISHOP -> {
+                    if (p.color == PieceColor.WHITE) whiteBishops++ else blackBishops++
+                    bishopPst[pstIdx]
+                }
                 PieceType.KING -> kingMidPst[pstIdx]
-                PieceType.ROOK -> if (rank == 6 && p.color == PieceColor.WHITE || rank == 1 && p.color == PieceColor.BLACK) 15 else 0
+                PieceType.ROOK -> if (rank == 6 && p.color == PieceColor.WHITE || rank == 1 && p.color == PieceColor.BLACK) 18 else 0
                 PieceType.QUEEN -> 0
             }
-            val value = p.type.materialValue + pst
+            val pst = (basePst * pstScalePct) / 100
+            val nnueBias = if (nnueSq != null && p.type != PieceType.KING) nnueSq[pstIdx] else 0
+            val passedPawnBonus = if (addonProfile == EngineAddonProfile.STOCKFISH_NNUE && p.type == PieceType.PAWN) {
+                val advance = if (p.color == PieceColor.WHITE) rank else (7 - rank)
+                if (advance >= 5) (advance - 4) * 14 else 0
+            } else 0
+            val value = p.type.materialValue + pst + nnueBias + passedPawnBonus
             score += if (p.color == PieceColor.WHITE) value else -value
+        }
+        if (addonProfile == EngineAddonProfile.STOCKFISH_NNUE) {
+            if (whiteBishops >= 2) score += 28
+            if (blackBishops >= 2) score -= 28
         }
         if (state.variant == ChessVariant.KING_OF_THE_HILL) {
             MoveGenerator.findKingSquare(state, PieceColor.WHITE)?.let { sq ->

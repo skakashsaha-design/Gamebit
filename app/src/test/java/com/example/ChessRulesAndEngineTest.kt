@@ -243,7 +243,10 @@ class ChessRulesAndEngineTest {
 
         val uciEngine = UciChessEngine(lowMemoryMode = true)
         val uciOut = uciEngine.sendCommand("uci")
-        assertTrue(uciOut.any { it.contains("ChessHub Kotlin UCI Engine") })
+        assertTrue(uciOut.any { it.contains("Gamebit Kotlin Standard (UCI)") })
+        assertTrue(uciOut.any { it.contains("option name Use NNUE") })
+        assertTrue(uciOut.any { it.contains("option name EvalFile") })
+        assertTrue(uciOut.any { it.contains("option name EngineAddon") })
         assertTrue(uciOut.contains("uciok"))
         assertEquals(listOf("readyok"), uciEngine.sendCommand("isready"))
         uciEngine.sendCommand("position startpos moves e2e4 e7e5")

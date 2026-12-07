@@ -15,14 +15,18 @@ import com.example.chess.ChessEngineService
 import com.example.chess.ChessVariant
 import com.example.chess.EndgameClassification
 import com.example.chess.EndgameClassifier
+import com.example.chess.EngineAddonProfile
 import com.example.chess.EngineEvaluation
 import com.example.chess.EngineLine
 import com.example.chess.EngineServiceState
 import com.example.chess.GambitMatch
 import com.example.chess.GameReviewReport
+import com.example.chess.KotlinChessSearchEngine
 import com.example.chess.Move
 import com.example.chess.MoveGenerator
 import com.example.chess.MoveNode
+import com.example.chess.NnueAddonManager
+import com.example.chess.NnueWeightsProfile
 import com.example.chess.OpeningBook
 import com.example.chess.OpeningMatch
 import com.example.chess.PgnParser
@@ -127,6 +131,8 @@ class AnalysisAndReviewViewModel(
     private var autoplayJob: Job? = null
     private var serviceCollectorJobs: List<Job> = emptyList()
     private var currentSettings = AppSettings()
+    private var cachedNnueKey: Triple<Boolean, String, String>? = null
+    private var cachedNnueProfile: NnueWeightsProfile? = null
 
     private var boundService: ChessEngineService? = null
     private var serviceBoundRequested = false
@@ -136,7 +142,7 @@ class AnalysisAndReviewViewModel(
             val localBinder = service as? ChessEngineService.LocalBinder ?: return
             val engineService = localBinder.getService()
             boundService = engineService
-            engineService.updateLowMemoryMode(currentSettings.lowMemoryMode)
+            applyEngineConfiguration()
             _uiState.update { it.copy(isEngineServiceBound = true) }
             attachServiceCollectors(engineService)
             if (_uiState.value.engineEnabled) {
@@ -264,8 +270,56 @@ class AnalysisAndReviewViewModel(
     }
 
     fun updateSettings(settings: AppSettings) {
+        val prevKey = cachedNnueKey
+        val nextKey = Triple(settings.nnueAddonEnabled, settings.nnueAddonFilePath, settings.nnueAddonInfo)
         currentSettings = settings
-        boundService?.updateLowMemoryMode(settings.lowMemoryMode)
+        if (nextKey != prevKey) {
+            cachedNnueKey = nextKey
+            if (settings.nnueAddonEnabled && settings.nnueAddonFilePath.isNotBlank()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    cachedNnueProfile = NnueAddonManager.loadInstalledProfile(
+                        internalPath = settings.nnueAddonFilePath,
+                        fileName = settings.nnueAddonFileName,
+                    )
+                    applyEngineConfiguration()
+                }
+            } else {
+                cachedNnueProfile = null
+                applyEngineConfiguration()
+            }
+        } else {
+            applyEngineConfiguration()
+        }
+    }
+
+    private fun applyEngineConfiguration() {
+        val activeNnue = if (currentSettings.nnueAddonEnabled) cachedNnueProfile else null
+        boundService?.updateEngineConfiguration(
+            lowMemory = currentSettings.lowMemoryMode,
+            addonId = currentSettings.preferredEngineId,
+            nnueProfile = activeNnue,
+            useNnue = currentSettings.nnueAddonEnabled,
+            threadsCount = currentSettings.engineThreads,
+            hashMemoryMb = currentSettings.engineHashMb,
+        )
+        fallbackUciEngine.configure(
+            engineAddonId = currentSettings.preferredEngineId,
+            nnueWeights = activeNnue,
+            useNnue = currentSettings.nnueAddonEnabled,
+            threads = currentSettings.engineThreads,
+            hashMb = currentSettings.engineHashMb,
+        )
+    }
+
+    private fun buildSearchEngine(): KotlinChessSearchEngine {
+        val activeNnue = if (currentSettings.nnueAddonEnabled) cachedNnueProfile else null
+        return ChessEngine(
+            lowMemoryMode = currentSettings.lowMemoryMode,
+            engineAddonId = currentSettings.preferredEngineId,
+            nnueWeights = activeNnue,
+            threads = currentSettings.engineThreads,
+            hashMb = currentSettings.engineHashMb,
+        )
     }
 
     fun stopEngine() {
@@ -583,7 +637,7 @@ class AnalysisAndReviewViewModel(
                 )
             } else {
                 withContext(Dispatchers.Default) {
-                    ChessEngine(lowMem).reviewGame(
+                    buildSearchEngine().reviewGame(
                         initialState = initialState,
                         moves = mainMoves,
                         useOpeningBook = useBook,
@@ -754,7 +808,7 @@ class AnalysisAndReviewViewModel(
         val svc = boundService
         if (svc != null) {
             engineJob?.cancel()
-            svc.updateLowMemoryMode(currentSettings.lowMemoryMode)
+            applyEngineConfiguration()
             svc.startPositionAnalysis(
                 state = state,
                 maxDepth = maxDepth,
@@ -765,7 +819,7 @@ class AnalysisAndReviewViewModel(
         }
 
         engineJob?.cancel()
-        val engine = ChessEngine(currentSettings.lowMemoryMode)
+        val engine = buildSearchEngine()
         engineJob = viewModelScope.launch(Dispatchers.Default) {
             engine.analyzeStream(
                 state = state,

@@ -132,6 +132,14 @@ interface OnlineChessRepository {
     suspend fun checkIsAdmin(): Boolean
     fun observeAdminReports(): Flow<List<AbuseReportDoc>>
     suspend fun resolveReport(reportId: String, status: String): Result<Unit>
+
+    suspend fun fetchDailyPuzzle(puzzleDate: String): Result<DailyPuzzleDoc?> = Result.success(null)
+    suspend fun recordDailyPuzzleSolve(
+        puzzleDate: String,
+        solved: Boolean,
+        attempts: Int,
+        timeSpentSec: Long,
+    ): Result<Unit> = Result.success(Unit)
 }
 
 class RemoteChessHubOnlineRepository(

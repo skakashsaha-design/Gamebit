@@ -87,6 +87,18 @@ service cloud.firestore {
           && isRecentTimestamp(incoming().createdAt);
         allow update, delete: if false;
       }
+
+      match /daily_puzzle_solves/{puzzleDate} {
+        allow get, list: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(puzzleDate)
+          && incoming().keys().hasOnly(['puzzleDate', 'solved', 'attempts', 'timeSpentSec', 'updatedAt'])
+          && incoming().puzzleDate == puzzleDate
+          && incoming().solved is bool
+          && incoming().attempts is int && incoming().attempts >= 1 && incoming().attempts <= 1000
+          && incoming().timeSpentSec is int && incoming().timeSpentSec >= 0 && incoming().timeSpentSec <= 86400
+          && isRecentTimestamp(incoming().updatedAt);
+        allow delete: if false;
+      }
     }
 
     // ---------------- ADMINS (server-provisioned read-only markers) ----------------
@@ -532,6 +544,20 @@ service cloud.firestore {
       allow update: if isAdmin() && isValidId(reportId)
         && affected().hasOnly(['status', 'updatedAt'])
         && incoming().status in ['reviewed', 'dismissed']
+        && isRecentTimestamp(incoming().updatedAt);
+      allow delete: if false;
+    }
+
+    // ---------------- DAILY PUZZLES ----------------
+    match /daily_puzzles/{puzzleDate} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isAdmin() && isValidId(puzzleDate)
+        && incoming().keys().hasOnly(['puzzleDate', 'title', 'fen', 'solutionUci', 'rating', 'themes', 'hint', 'explanation', 'createdAt', 'updatedAt'])
+        && incoming().puzzleDate == puzzleDate
+        && isNonEmptyStr(incoming().title, 2, 120)
+        && isNonEmptyStr(incoming().fen, 10, 160)
+        && incoming().solutionUci is list && incoming().solutionUci.size() >= 1
+        && incoming().rating is int && incoming().rating >= 100 && incoming().rating <= 3500
         && isRecentTimestamp(incoming().updatedAt);
       allow delete: if false;
     }

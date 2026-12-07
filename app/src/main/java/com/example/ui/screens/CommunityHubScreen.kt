@@ -67,6 +67,7 @@ import com.example.data.remote.FriendshipDoc
 import com.example.data.remote.MessageThreadDoc
 import com.example.data.remote.OnlineGameDoc
 import com.example.data.remote.PublicProfileDoc
+import com.example.data.remote.RatingHistoryPoint
 import com.example.data.remote.TeamDoc
 import com.example.data.remote.TournamentDoc
 import com.example.data.remote.TournamentEntryDoc
@@ -127,6 +128,7 @@ fun CommunityHubScreen(
     onDeleteAccount: () -> Unit = {},
     savedGames: List<LocalGameEntity> = emptyList(),
     onOpenSavedGame: (LocalGameEntity) -> Unit = {},
+    ratingHistory: List<RatingHistoryPoint> = emptyList(),
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var reportTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -235,6 +237,7 @@ fun CommunityHubScreen(
                 onImportExternalPgn = onImportExternalPgn,
                 onSignOut = onSignOut,
                 onDeleteAccount = onDeleteAccount,
+                ratingHistory = ratingHistory,
             )
             else -> AdminModerationTab(
                 reports = adminReports,

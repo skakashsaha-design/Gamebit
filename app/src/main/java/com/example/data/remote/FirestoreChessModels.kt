@@ -436,3 +436,29 @@ data class FirestoreAbuseReport(
         createdAtMs = createdAt?.toDate()?.time ?: 0L,
     )
 }
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreDailyPuzzle(
+    @DocumentId val id: String = "",
+    val puzzleDate: String = "",
+    val title: String = "Daily Puzzle",
+    val fen: String = "",
+    val solutionUci: List<String> = emptyList(),
+    val rating: Long = 1500L,
+    val themes: List<String> = emptyList(),
+    val hint: String = "",
+    val explanation: String = "",
+) {
+    fun toDomain(): DailyPuzzleDoc = DailyPuzzleDoc(
+        id = id.ifBlank { puzzleDate },
+        puzzleDate = puzzleDate.ifBlank { id },
+        title = title.ifBlank { "Daily Tactical Puzzle" },
+        fen = fen,
+        solutionUci = solutionUci,
+        rating = rating.toInt().coerceIn(400, 3500),
+        themes = themes.ifEmpty { listOf("Tactics") },
+        hint = hint.ifBlank { "Look for forcing checks, captures, and undefended pieces." },
+        explanation = explanation.ifBlank { "Daily Puzzle challenge." },
+    )
+}

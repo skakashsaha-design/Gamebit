@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -16,16 +19,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MilitaryTech
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Verified
@@ -33,6 +42,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
@@ -51,12 +61,14 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -69,8 +81,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
+import com.example.chess.ChessBoardState
 import com.example.chess.ChessVariant
 import com.example.chess.CountryCatalog
+import com.example.chess.EngineAddonProfile
 import com.example.chess.Piece
 import com.example.chess.PieceColor
 import com.example.chess.PieceType
@@ -83,7 +97,11 @@ import com.example.data.local.RatingCategoryStats
 import com.example.data.local.VoiceMode
 import com.example.data.remote.ExternalPlayerSummary
 import com.example.data.remote.FriendshipDoc
+import com.example.data.remote.NetworkPingReport
+import com.example.data.remote.PingQuality
 import com.example.data.remote.PublicProfileDoc
+import com.example.data.remote.RatingHistoryPoint
+import com.example.ui.components.ChessBoardView
 import com.example.ui.components.GamebitDialog
 import com.example.ui.components.PieceMiniIcon
 import com.example.ui.components.PlayerAvatarCatalog
@@ -116,6 +134,7 @@ fun ProfileAndLookupTab(
     onImportExternalPgn: (String) -> Unit,
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit = {},
+    ratingHistory: List<RatingHistoryPoint> = emptyList(),
 ) {
     var username by remember(myProfile?.username, settings.localDisplayName) {
         mutableStateOf(myProfile?.username ?: settings.localDisplayName)
@@ -186,42 +205,30 @@ fun ProfileAndLookupTab(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.testTag("profile_username_text"),
                             )
-                            if (firstName.isNotBlank() || lastName.isNotBlank()) {
-                                Text(
-                                    text = buildString {
-                                        if (firstName.isNotBlank()) append(firstName.trim())
-                                        if (firstName.isNotBlank() && lastName.isNotBlank()) append(" ")
-                                        if (lastName.isNotBlank()) append(lastName.trim())
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.testTag("profile_full_name_text"),
-                                )
-                            } else {
-                                Text(
-                                    text = "Add first & last name below",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            Text(
+                                text = buildString {
+                                    append("First: ")
+                                    append(firstName.trim().ifBlank { "—" })
+                                    append(" • Last: ")
+                                    append(lastName.trim().ifBlank { "—" })
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (firstName.isNotBlank() || lastName.isNotBlank()) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("profile_full_name_text"),
+                            )
                         }
                     }
 
                     // Bio
-                    if (bio.isNotBlank()) {
-                        Text(
-                            text = bio,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.testTag("profile_bio_text"),
-                        )
-                    } else {
-                        Text(
-                            text = "No bio yet — share your chess style or motto.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = bio.ifBlank { "No bio yet — share your chess style or motto." },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (bio.isNotBlank()) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("profile_bio_text"),
+                    )
 
                     // Fair Play & Country
                     FlowRow(
@@ -490,6 +497,12 @@ fun ProfileAndLookupTab(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    EloProgressChartCard(
+                        settings = settings,
+                        myProfile = myProfile,
+                        ratingHistory = ratingHistory,
+                        modifier = Modifier.fillMaxWidth().testTag("profile_elo_progress_chart"),
+                    )
                 }
             }
         }
@@ -879,6 +892,170 @@ private fun RatingCategoryRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EloProgressChartCard(
+    settings: AppSettings,
+    myProfile: PublicProfileDoc?,
+    ratingHistory: List<RatingHistoryPoint>,
+    modifier: Modifier = Modifier,
+) {
+    val categoryTabs = listOf("Bullet", "Blitz", "Rapid", "Classical", "Puzzle")
+    var selectedCategory by remember { mutableStateOf("Blitz") }
+    var selectedPointIdx by remember(selectedCategory) { mutableIntStateOf(-1) }
+
+    val statsForCategory = when (selectedCategory) {
+        "Bullet" -> settings.localBulletStats
+        "Rapid" -> settings.localRapidStats
+        "Classical" -> settings.localClassicalStats
+        "Puzzle" -> settings.localPuzzleStats
+        else -> settings.localBlitzStats
+    }
+    val onlineBase = when (selectedCategory) {
+        "Bullet" -> myProfile?.bulletRating?.toInt()
+        "Rapid" -> myProfile?.rapidRating?.toInt()
+        "Classical" -> myProfile?.classicalRating?.toInt()
+        "Puzzle" -> myProfile?.puzzleRating?.toInt()
+        else -> myProfile?.blitzRating?.toInt()
+    }
+    val cloudSeries = remember(ratingHistory, selectedCategory) {
+        ratingHistory
+            .filter { it.timeCategory.equals(selectedCategory, ignoreCase = true) }
+            .sortedBy { it.recordedAtMs }
+            .map { it.rating }
+    }
+    val rawSeries = when {
+        cloudSeries.size >= 2 -> cloudSeries
+        statsForCategory.history.size >= 2 -> statsForCategory.history
+        else -> {
+            val anchor = (onlineBase ?: if (selectedCategory == "Puzzle") settings.localPuzzleRating else statsForCategory.rating).coerceIn(400, 3200)
+            listOf(anchor, anchor)
+        }
+    }
+    val lineColor = if (selectedCategory == "Puzzle") Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary
+    val currentRating = rawSeries.lastOrNull() ?: 1500
+    val peakRating = rawSeries.maxOrNull() ?: currentRating
+    val minRating = rawSeries.minOrNull() ?: currentRating
+    val netChange = if (rawSeries.size >= 2) rawSeries.last() - rawSeries.first() else 0
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Historical ELO Progress", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                val deltaText = when {
+                    netChange > 0 -> "+$netChange"
+                    netChange < 0 -> "$netChange"
+                    else -> "0"
+                }
+                Text(
+                    text = "$currentRating ($deltaText)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = lineColor,
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                categoryTabs.forEach { cat ->
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat },
+                        label = { Text(cat) },
+                    )
+                }
+            }
+
+            val yMin = (minRating - 25).coerceAtLeast(100)
+            val yMax = (peakRating + 25).coerceAtMost(3500)
+            val ySpan = (yMax - yMin).coerceAtLeast(40).toFloat()
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(118.dp),
+            ) {
+                val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 8.dp, horizontal = 6.dp),
+                ) {
+                    val w = size.width
+                    val h = size.height
+                    for (step in 0..2) {
+                        val y = h * (step / 2f)
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(0f, y),
+                            end = Offset(w, y),
+                            strokeWidth = 1.5f,
+                        )
+                    }
+                    val count = rawSeries.size.coerceAtLeast(2)
+                    val pts = rawSeries.mapIndexed { idx, value ->
+                        val x = (idx.toFloat() / (count - 1).coerceAtLeast(1)) * w
+                        val normY = ((value - yMin) / ySpan).coerceIn(0f, 1f)
+                        val y = h - normY * h
+                        Offset(x, y)
+                    }
+                    val strokePath = Path().apply {
+                        pts.forEachIndexed { idx, pt ->
+                            if (idx == 0) moveTo(pt.x, pt.y) else lineTo(pt.x, pt.y)
+                        }
+                    }
+                    val fillPath = Path().apply {
+                        pts.forEachIndexed { idx, pt ->
+                            if (idx == 0) moveTo(pt.x, pt.y) else lineTo(pt.x, pt.y)
+                        }
+                        lineTo(pts.last().x, h)
+                        lineTo(pts.first().x, h)
+                        close()
+                    }
+                    drawPath(
+                        path = fillPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(lineColor.copy(alpha = 0.32f), lineColor.copy(alpha = 0.02f)),
+                        ),
+                    )
+                    drawPath(
+                        path = strokePath,
+                        color = lineColor,
+                        style = Stroke(width = 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    pts.forEachIndexed { idx, pt ->
+                        val isLatestOrSel = idx == pts.lastIndex || idx == selectedPointIdx
+                        drawCircle(
+                            color = if (isLatestOrSel) lineColor else lineColor.copy(alpha = 0.7f),
+                            radius = if (isLatestOrSel) 6f else 3.5f,
+                            center = pt,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Low $minRating", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Peak $peakRating • ${rawSeries.size} checkpoints", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ProfileStatTile(
     label: String,
@@ -1018,8 +1195,33 @@ fun SettingsAndAboutScreen(
     onVoiceModeChange: (VoiceMode) -> Unit = {},
     onVoiceSpeedChange: (Float) -> Unit = {},
     onMoveFeedbackChange: (Boolean) -> Unit = {},
+    onPreferredEngineChange: (String) -> Unit = {},
+    onEngineAddonEnabledChange: (String, Boolean) -> Unit = { _, _ -> },
+    onEngineThreadsChange: (Int) -> Unit = {},
+    onEngineHashMbChange: (Int) -> Unit = {},
+    onNnueEnabledChange: (Boolean) -> Unit = {},
+    onImportNnueUri: (Uri) -> Unit = {},
+    onRemoveNnueAddon: () -> Unit = {},
+    onResetCustomization: () -> Unit = {},
+    pingReport: NetworkPingReport? = null,
+    isPinging: Boolean = false,
+    onRunPingDiagnostics: () -> Unit = {},
 ) {
     var showLicensesDialog by remember { mutableStateOf(false) }
+    val nnuePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            onImportNnueUri(uri)
+        }
+    }
+    val previewTheme = remember(settings.boardThemeId, settings.highContrast) {
+        if (settings.highContrast) ChessBoardThemes.last()
+        else ChessBoardThemes.firstOrNull { it.id == settings.boardThemeId } ?: ChessBoardThemes.first()
+    }
+    val previewBoardState = remember {
+        ChessBoardState.fromFen("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3").getOrThrow()
+    }
 
     Scaffold(
         topBar = {
@@ -1034,14 +1236,60 @@ fun SettingsAndAboutScreen(
         },
     ) { innerPadding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp).testTag("settings_lazy_column"),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item { Text("Appearance, Board & Piece Styles", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("settings_customization_manager_card"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Board & Piece Add-on Manager", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "${previewTheme.displayName} • ${ChessPieceStyles.firstOrNull { it.id == settings.pieceStyleId }?.displayName ?: settings.pieceStyleId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(
+                                onClick = onResetCustomization,
+                                modifier = Modifier.testTag("reset_customization_btn"),
+                            ) {
+                                Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Reset Defaults")
+                            }
+                        }
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            ChessBoardView(
+                                state = previewBoardState,
+                                legalMoves = emptyList(),
+                                theme = previewTheme,
+                                modifier = Modifier.widthIn(max = 220.dp),
+                                interactive = false,
+                                showCoordinates = settings.showCoordinates,
+                                showLegalMoves = settings.showLegalMoves,
+                                showLastMove = settings.showLastMove,
+                                pieceStyleId = settings.pieceStyleId,
+                                moveAnimation = false,
+                            )
+                        }
+                    }
+                }
+            }
             item { SettingSwitchRow("Dark Theme", settings.darkTheme, onDarkThemeChange) }
             item { SettingSwitchRow("High Contrast Mode", settings.highContrast, onHighContrastChange) }
             item {
-                Text("Board Theme", style = MaterialTheme.typography.labelLarge)
+                Text("Board Theme (${ChessBoardThemes.size} themes)", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ChessBoardThemes.forEach { t ->
                         FilterChip(
@@ -1053,7 +1301,7 @@ fun SettingsAndAboutScreen(
                 }
             }
             item {
-                Text("Piece Style", style = MaterialTheme.typography.labelLarge)
+                Text("Piece Set (${ChessPieceStyles.size} styles)", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ChessPieceStyles.forEach { ps ->
                         FilterChip(
@@ -1112,7 +1360,132 @@ fun SettingsAndAboutScreen(
             item { SettingSwitchRow("Enable Premoves", settings.premoveEnabled, onPremoveChange) }
             item { SettingSwitchRow("Coordinate Notation Only", settings.coordinateNotationOnly, onCoordNotationChange) }
 
-            item { Text("Engine, Analysis & Recognition", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            item { Text("Chess Engine", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("settings_engine_addon_card"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Chess Engine Manager", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            "Choose your chess engine, toggle optional engine backends, and configure threads/hash separately from external .nnue files.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        EngineAddonProfile.entries.forEach { addon ->
+                            val isEnabled = addon.id == EngineAddonProfile.GAMEBIT_STANDARD.id || addon.id !in settings.disabledEngineAddons
+                            val isSelected = settings.preferredEngineId == addon.id
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(addon.displayName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "${addon.strengthLabel} • ${addon.styleLabel} • ${addon.analysisModeLabel}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                        if (addon.id != EngineAddonProfile.GAMEBIT_STANDARD.id) {
+                                            Switch(
+                                                checked = isEnabled,
+                                                onCheckedChange = { onEngineAddonEnabledChange(addon.id, it) },
+                                            )
+                                        }
+                                    }
+                                    Text(addon.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilledTonalButton(
+                                            onClick = { onPreferredEngineChange(addon.id) },
+                                            enabled = isEnabled && !isSelected,
+                                            modifier = Modifier.testTag("select_engine_${addon.id}"),
+                                        ) {
+                                            Text(if (isSelected) "Active Engine" else "Select Engine")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text("Search Threads: ${settings.engineThreads} (${if (isLowRamDevice) "1-2 recommended on low-RAM" else "1-4"})")
+                        Slider(
+                            value = settings.engineThreads.toFloat(),
+                            onValueChange = { onEngineThreadsChange(it.roundToInt()) },
+                            valueRange = 1f..4f,
+                            steps = 2,
+                        )
+                        Text("Transposition Hash Memory: ${settings.engineHashMb} MB")
+                        Slider(
+                            value = settings.engineHashMb.toFloat(),
+                            onValueChange = { onEngineHashMbChange(it.roundToInt().coerceIn(4, 64)) },
+                            valueRange = 4f..64f,
+                        )
+                    }
+                }
+            }
+            item { Text("Chess Engine NNUE Weights File (.nnue)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("settings_nnue_addon_card"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("External NNUE Weights Add-on (.nnue)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        val hasNnue = settings.nnueAddonFilePath.isNotBlank() && settings.nnueAddonFileName.isNotBlank()
+                        if (hasNnue) {
+                            Text(
+                                "Installed: ${settings.nnueAddonFileName} (${settings.nnueAddonInfo.ifBlank { "Validated" }})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            SettingSwitchRow("Enable Imported NNUE Weights", settings.nnueAddonEnabled, onNnueEnabledChange)
+                        } else {
+                            Text(
+                                "Manage .nnue neural network weight files independently from your active chess engine.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = { nnuePickerLauncher.launch(arrayOf("*/*")) },
+                                modifier = Modifier.testTag("import_nnue_btn"),
+                            ) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (hasNnue) "Replace .nnue" else "Import .nnue File")
+                            }
+                            if (hasNnue) {
+                                OutlinedButton(
+                                    onClick = onRemoveNnueAddon,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                    modifier = Modifier.testTag("remove_nnue_btn"),
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Remove")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             item { SettingSwitchRow("Show Evaluation Bar", settings.showEvalBar, onEvalBarChange) }
             item { SettingSwitchRow("Show Best-Move Arrow", settings.showBestMoveArrow, onBestMoveArrowChange) }
             item { SettingSwitchRow("Show Opponent Threat Arrow", settings.showThreatArrow, onThreatArrowChange) }
@@ -1237,6 +1610,72 @@ fun SettingsAndAboutScreen(
                     checked = settings.lowMemoryMode,
                     onCheckedChange = onLowMemoryChange,
                 )
+            }
+            item { Text("Player Network Ping", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("settings_ping_card"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.NetworkCheck, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Text("Player Network Ping Diagnostics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            }
+                            FilledTonalButton(
+                                onClick = onRunPingDiagnostics,
+                                enabled = !isPinging,
+                                modifier = Modifier.testTag("run_ping_test_btn"),
+                            ) {
+                                if (isPinging) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Testing...")
+                                } else {
+                                    Text("Run Ping Test")
+                                }
+                            }
+                        }
+                        if (pingReport == null) {
+                            Text(
+                                "Measure live HTTP latency to Firebase Cloud and Lichess servers.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            val qualityColor = when (pingReport.quality) {
+                                PingQuality.EXCELLENT, PingQuality.GOOD -> Color(0xFF10B981)
+                                PingQuality.FAIR -> Color(0xFFF59E0B)
+                                PingQuality.POOR, PingQuality.OFFLINE -> Color(0xFFEF4444)
+                            }
+                            Text(
+                                text = "Status: ${pingReport.quality.label} • Avg ${pingReport.averageLatencyMs?.let { "${it} ms" } ?: "--"}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = qualityColor,
+                            )
+                            pingReport.endpoints.forEach { ep ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(ep.label, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        text = if (ep.reachable && ep.latencyMs != null) "${ep.latencyMs} ms (${ep.statusNote})" else ep.statusNote,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (ep.reachable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
             item {
                 OutlinedButton(onClick = onClearNewsCache, modifier = Modifier.fillMaxWidth()) {
