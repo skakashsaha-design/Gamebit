@@ -12,7 +12,12 @@
           "package_name": "com.aistudio.chesshub.qmrtxk"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "525478357117-a8k22jh175vhgs762erl5tgbbcus0c7a.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyB3X8u3E7jNR2whmkmU6dGsXdlr7RfZve0"
@@ -20,26 +25,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:525478357117:android:24f1e6e0edc215dae4e914",
-        "android_client_info": {
-          "package_name": "com.aistudio.gamebit"
-        }
-      },
-      "oauth_client": [],
-      "api_key": [
-        {
-          "current_key": "AIzaSyB3X8u3E7jNR2whmkmU6dGsXdlr7RfZve0"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "525478357117-a8k22jh175vhgs762erl5tgbbcus0c7a.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
