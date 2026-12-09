@@ -221,63 +221,6 @@ fun ChessBoard(
     )
 }
 
-/**
- * Reusable 64-square (8x8) chessboard composable supporting piece selection, legal-move highlights,
- * drag-and-drop moves, promotions, premoves, and board annotations.
- */
-@Composable
-fun ChessBoard(
-    state: ChessBoardState,
-    onMoveSelected: (Move) -> Unit,
-    modifier: Modifier = Modifier,
-    legalMoves: List<Move> = remember(state) { MoveGenerator.legalMoves(state) },
-    theme: BoardThemeColors = com.example.ui.theme.ChessBoardThemes.first(),
-    flipped: Boolean = false,
-    interactive: Boolean = true,
-    allowBothSides: Boolean = true,
-    humanSide: PieceColor = PieceColor.WHITE,
-    showCoordinates: Boolean = true,
-    showLegalMoves: Boolean = true,
-    showLastMove: Boolean = true,
-    autoQueen: Boolean = false,
-    pieceStyleId: String = "classic",
-    moveAnimation: Boolean = true,
-    reducedAnimations: Boolean = false,
-    animationMode: AnimationMode = AnimationMode.FULL,
-    animationSpeed: Float = 1.0f,
-    lastMove: Move? = null,
-    premoveQueue: List<Move> = emptyList(),
-    arrows: List<BoardArrow> = emptyList(),
-    highlights: List<BoardHighlight> = emptyList(),
-    onPremoveQueued: (Move) -> Unit = {},
-) {
-    ChessBoardView(
-        state = state,
-        legalMoves = legalMoves,
-        theme = theme,
-        modifier = modifier,
-        flipped = flipped,
-        interactive = interactive,
-        allowBothSides = allowBothSides,
-        humanSide = humanSide,
-        showCoordinates = showCoordinates,
-        showLegalMoves = showLegalMoves,
-        showLastMove = showLastMove,
-        autoQueen = autoQueen,
-        pieceStyleId = pieceStyleId,
-        moveAnimation = moveAnimation,
-        reducedAnimations = reducedAnimations,
-        animationMode = animationMode,
-        animationSpeed = animationSpeed,
-        lastMove = lastMove,
-        premoveQueue = premoveQueue,
-        arrows = arrows,
-        highlights = highlights,
-        onMoveSelected = onMoveSelected,
-        onPremoveQueued = onPremoveQueued,
-    )
-}
-
 @Composable
 fun ChessBoardView(
     state: ChessBoardState,
